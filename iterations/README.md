@@ -66,14 +66,53 @@ with its kind, the tags that apply, and what it is for. Rules:
 - The map describes purpose, not implementation detail; code comments already
   do the latter.
 
+## Generating tags and the dictionary
+
+Tag comments and `dictionary.json` are produced from the iteration's real diff,
+not typed by hand. Run these from the workspace root (the folder that contains
+`AgenticBrain.new/` and `projects/`):
+
+```bash
+python projects/obscura/scripts/iterations/capsule.py tag --id 002-capsule-automation
+python projects/obscura/scripts/iterations/capsule.py tag --id 002-capsule-automation --apply
+python projects/obscura/scripts/iterations/capsule.py dictionary --id 002-capsule-automation
+```
+
+The first `tag` call is a dry run: it prints the exact comment and line for
+every tag it would insert. `--apply` writes them and backs up the previous bytes
+under the brain's `store/backups/tags-*`. Pass `--ref <base>..<head>` to tag a
+commit range instead of the working tree, `--filter <regex>` to limit paths, and
+`--tag NAME` to force a name for prose, which has no symbol to borrow one from.
+
+The wrapper holds two commands from the brain:
+
+| Step | Brain command |
+|------|---------------|
+| tag | `memory tag --git projects/obscura [--ref BASE..HEAD] [--filter REGEX] [--tag NAME] [--apply]` |
+| dictionary | `memory dictionary --scope projects/obscura --out projects/obscura/iterations/<id> --namespace OBSCURA --no-markdown --strip-prefix projects/obscura` |
+
+`memory tag` reads a unified diff, inserts one `[TAG: NAME]` comment per
+contiguous added block (splitting a brand-new file at its top-level
+definitions), names the tag after the nearest definition above the change, skips
+a hunk whose line no longer matches the diff, and refuses syntaxes with no
+comment form. `memory dictionary` scans every tag comment in the repository and
+merges it into the capsule's `dictionary.json`: existing definitions, aliases,
+owners and status survive, a hand-written tag with no comments yet stays active,
+and a tag that used to be found and is gone is marked `stale`, never deleted.
+`--no-markdown` leaves this folder's curated `DICTIONARY.md` exactly as written.
+
 ## Starting a new iteration
 
-1. Copy the previous capsule's `dictionary.json` to the new folder.
-2. Update `"updated"`, add or edit tags, bump `"schema_version"` only for a
-   format change.
-3. Copy the path map into the new `DICTIONARY.md` and edit it to match reality.
-4. Write `ITERATION.md` with the base commit, the change, and how it was
+1. Write `ITERATION.md` with the base commit, the change, and how it was
    verified.
+2. Copy the previous capsule's `DICTIONARY.md` and edit its tags and path map to
+   describe this iteration. Bump `"schema_version"` only for a format change.
+3. Tag the change set: run the `tag` step above without `--apply`, review the
+   plan, then run it again with `--apply`.
+4. Rebuild `dictionary.json` with the `dictionary` step above, passing
+   `--seed-from <previous-capsule>` the first time so the new file starts from
+   the previous vocabulary. Refine the generated definitions for new tags, then
+   run the step again; the merge keeps them.
 5. Commit the code and the capsule together.
 
 ## Index
@@ -81,3 +120,4 @@ with its kind, the tags that apply, and what it is for. Rules:
 | Iteration | Base | Summary |
 |-----------|------|---------|
 | [001-baseline](001-baseline/ITERATION.md) | `efe1c95` | Fork as cloned; no code changes |
+| [002-capsule-automation](002-capsule-automation/ITERATION.md) | `a330c27` | Tag and dictionary commands wired into the capsule workflow |

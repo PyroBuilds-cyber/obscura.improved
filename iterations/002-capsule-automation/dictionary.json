@@ -1,0 +1,481 @@
+{
+  "schema_version": "1.0.0",
+  "namespace": "OBSCURA",
+  "generated_at": "2026-11-27T15:32:06+00:00",
+  "scope": "projects/obscura",
+  "counts": {
+    "files_scanned": 373,
+    "tags": 39,
+    "files_tagged": 1
+  },
+  "categories": {
+    "meta": "Project governance: iterations, tagging, agent rules.",
+    "js": "V8 execution and the Web APIs pages can see.",
+    "protocol": "Wire protocols: CDP and MCP.",
+    "build": "Build graph, CI, and shipped artifacts.",
+    "cli": "Command surface and process supervision.",
+    "net": "HTTP transport and cookie storage.",
+    "dom": "Document model, parsing and selector matching.",
+    "docs": "Documentation and developer tooling.",
+    "render": "Layout, paint, text and image output.",
+    "browser": "Page, navigation and session orchestration.",
+    "api": "Public Rust API.",
+    "fixtures": "Repros and shared test helpers.",
+    "security": "Sandbox boundaries: SSRF policy and stealth transport.",
+    "vendor": "Third-party source kept in-tree."
+  },
+  "tags": {
+    "AGENT_GUIDE": {
+      "category": "meta",
+      "definition": "Repository-level rules for humans and AI agents: contribution flow, security policy, ownership and licensing.",
+      "owner": "AGENTS.md",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "BOOTSTRAP_SNAPSHOT": {
+      "category": "js",
+      "definition": "The precompiled V8 snapshot generated at build time from bootstrap.js and indexed_db.js.",
+      "owner": "crates/obscura-js/build.rs",
+      "status": "active",
+      "aliases": [
+        "SNAPSHOT"
+      ],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "CAPSULE": {
+      "category": "meta",
+      "definition": "Runs the brain's tag and dictionary steps for one iteration capsule.",
+      "owner": "scripts/iterations/capsule.py",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 1,
+      "paths": [
+        "scripts/iterations/capsule.py"
+      ],
+      "lines": {
+        "scripts/iterations/capsule.py": [
+          2
+        ]
+      }
+    },
+    "CDP_DOMAIN": {
+      "category": "protocol",
+      "definition": "One CDP protocol domain module such as Page, Runtime, DOM, Network, Fetch or IO.",
+      "owner": "crates/obscura-cdp/src/domains",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "CDP_SERVER": {
+      "category": "protocol",
+      "definition": "The Chrome DevTools Protocol WebSocket endpoint and its connection and origin gate.",
+      "owner": "crates/obscura-cdp/src/server.rs",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "CI_PIPELINE": {
+      "category": "build",
+      "definition": "Automated verification and release jobs: GitHub Actions workflows, cargo-deny policy and the helpers in scripts/ci.",
+      "owner": ".github/workflows/ci.yml",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "CLI_SURFACE": {
+      "category": "cli",
+      "definition": "clap command definitions and the user-facing behaviour of the obscura binary.",
+      "owner": "crates/obscura-cli/src/main.rs",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "COOKIE_JAR": {
+      "category": "net",
+      "definition": "Cookie storage and matching shared by navigation and JavaScript fetch.",
+      "owner": "crates/obscura-net/src/cookies.rs",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "CSS_SELECTORS": {
+      "category": "dom",
+      "definition": "Selector parsing and matching behind querySelector, style resolution and CDP DOM lookups.",
+      "owner": "crates/obscura-dom/src",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "DEV_TOOL": {
+      "category": "docs",
+      "definition": "Developer-only scripts that inspect or exercise a running instance.",
+      "owner": "tools/live-view.mjs",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "DICTIONARY_COMMAND": {
+      "category": "meta",
+      "definition": "Seeds and rebuilds a capsule's `dictionary.json` from tag comments, merging the previous capsule.",
+      "owner": "scripts/iterations/capsule.py",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 1,
+      "paths": [
+        "scripts/iterations/capsule.py"
+      ],
+      "lines": {
+        "scripts/iterations/capsule.py": [
+          79
+        ]
+      }
+    },
+    "DOCS_GUIDE": {
+      "category": "docs",
+      "definition": "Human documentation under docs/ and the repository README.",
+      "owner": "docs/",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "DOM_TREE": {
+      "category": "dom",
+      "definition": "The in-memory document tree and its node, attribute and mutation APIs.",
+      "owner": "crates/obscura-dom/src",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "HTML_PARSER": {
+      "category": "dom",
+      "definition": "The html5ever-based pipeline that turns response bytes into a DOM.",
+      "owner": "crates/obscura-dom/src",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "HTTP_TRANSPORT": {
+      "category": "net",
+      "definition": "The request pipeline: TLS, proxies, redirects, timeouts and body buffering.",
+      "owner": "crates/obscura-net/src",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "ITERATION_CAPSULE": {
+      "category": "meta",
+      "definition": "One sealed folder under iterations/ that describes a working state of the fork and carries its own dictionary copy.",
+      "owner": "iterations/",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "JS_RUNTIME": {
+      "category": "js",
+      "definition": "V8 isolate lifecycle and script execution through deno_core.",
+      "owner": "crates/obscura-js/src",
+      "status": "active",
+      "aliases": [
+        "V8"
+      ],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "LAYOUT_ENGINE": {
+      "category": "render",
+      "definition": "taffy-based box layout that produces geometry for JavaScript and paint.",
+      "owner": "crates/obscura-render/src",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "MAIN": {
+      "category": "meta",
+      "definition": "Argument parsing and subcommand dispatch for the capsule wrapper.",
+      "owner": "scripts/iterations/capsule.py",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 1,
+      "paths": [
+        "scripts/iterations/capsule.py"
+      ],
+      "lines": {
+        "scripts/iterations/capsule.py": [
+          101
+        ]
+      }
+    },
+    "MCP_SERVER": {
+      "category": "protocol",
+      "definition": "The Model Context Protocol server that exposes browser tools over stdio or HTTP.",
+      "owner": "crates/obscura-mcp/src",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "PACKAGING": {
+      "category": "build",
+      "definition": "Artifacts that ship the engine: the container image and release archives.",
+      "owner": "Dockerfile",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "PAGE_LIFECYCLE": {
+      "category": "browser",
+      "definition": "Navigation, load states, settling, targets and frames owned by one page.",
+      "owner": "crates/obscura-browser/src",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "PAINT_PIPELINE": {
+      "category": "render",
+      "definition": "Raster output: text shaping, images, SVG, screenshots and PDF.",
+      "owner": "crates/obscura-render/src",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "PATH_MAP": {
+      "category": "meta",
+      "definition": "A table that maps repository paths to their tags and purpose for one iteration.",
+      "owner": "iterations/001-baseline/DICTIONARY.md",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "PUBLIC_API": {
+      "category": "api",
+      "definition": "The obscura crate: the embeddable Rust facade over the engine.",
+      "owner": "crates/obscura/src/lib.rs",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "RENDER_REPRO": {
+      "category": "fixtures",
+      "definition": "HTML fixtures and capture scripts that pin rendering behaviour against Chromium references.",
+      "owner": "render-repros/",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "RUN_BRAIN": {
+      "category": "meta",
+      "definition": "Invokes the brain's `agent-memory` CLI from the workspace root with the brain's own `PYTHONPATH`.",
+      "owner": "scripts/iterations/capsule.py",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 1,
+      "paths": [
+        "scripts/iterations/capsule.py"
+      ],
+      "lines": {
+        "scripts/iterations/capsule.py": [
+          42
+        ]
+      }
+    },
+    "SESSION_PROFILE": {
+      "category": "browser",
+      "definition": "Per-connection cookies, localStorage and IndexedDB state and its persistence.",
+      "owner": "crates/obscura-browser/src",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "SKILL_GUIDE": {
+      "category": "docs",
+      "definition": "The agent-facing skill definition that teaches an assistant to drive Obscura.",
+      "owner": "skills/obscura/SKILL.md",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "SSRF_GUARD": {
+      "category": "security",
+      "definition": "The private-network deny set and the explicit opt-in used for loopback and LAN targets.",
+      "owner": "crates/obscura-ssrf/src",
+      "status": "active",
+      "aliases": [
+        "SSRF"
+      ],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "STEALTH_TRANSPORT": {
+      "category": "security",
+      "definition": "The wreq/BoringSSL transport with fingerprint protections and tracker blocking.",
+      "owner": "crates/obscura-net/src",
+      "status": "active",
+      "aliases": [
+        "STEALTH"
+      ],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "TAG_COMMAND": {
+      "category": "meta",
+      "definition": "Passes this repository's diff to `memory tag`; a dry run unless `--apply` is passed.",
+      "owner": "scripts/iterations/capsule.py",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 1,
+      "paths": [
+        "scripts/iterations/capsule.py"
+      ],
+      "lines": {
+        "scripts/iterations/capsule.py": [
+          56
+        ]
+      }
+    },
+    "TAG_DICTIONARY": {
+      "category": "meta",
+      "definition": "The single place where every tag used by this project is defined exactly once.",
+      "owner": "iterations/001-baseline/dictionary.json",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "TEST_SUPPORT": {
+      "category": "fixtures",
+      "definition": "Helpers compiled into tests, such as allocation assertions.",
+      "owner": "crates/test-support/allocations.rs",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "VENDORED_CRATE": {
+      "category": "vendor",
+      "definition": "Third-party crate source kept in-tree because it carries project patches.",
+      "owner": "vendor/",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "WEB_APIS": {
+      "category": "js",
+      "definition": "Browser APIs implemented in Rust and exposed to page JavaScript: fetch, storage, crypto, dialogs and history.",
+      "owner": "crates/obscura-js/src/ops.rs",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "WINDOWS_PACKAGING": {
+      "category": "build",
+      "definition": "Windows-only packaging: scoop manifest, VC++ runtime resolution and zip assembly.",
+      "owner": "scripts/ci/package_windows.ps1",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "WORKER_POOL": {
+      "category": "cli",
+      "definition": "Multi-process serve/scrape supervision, load balancing and worker recycling.",
+      "owner": "crates/obscura-cli/src/pool.rs",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    },
+    "WORKSPACE_MANIFEST": {
+      "category": "build",
+      "definition": "Cargo files that define workspace members, shared dependency versions and feature flags.",
+      "owner": "Cargo.toml",
+      "status": "active",
+      "aliases": [],
+      "occurrences": 0,
+      "paths": [],
+      "lines": {}
+    }
+  },
+  "path_map": {
+    "scripts/iterations/capsule.py": {
+      "kind": "file",
+      "tags": [
+        "CAPSULE",
+        "DICTIONARY_COMMAND",
+        "MAIN",
+        "RUN_BRAIN",
+        "TAG_COMMAND"
+      ],
+      "lines": 5
+    }
+  },
+  "rules": [
+    "One concept, one tag. Aliases go in the aliases array.",
+    "Add the definition in the same change that first uses the tag.",
+    "Retire by setting status to deprecated; never delete, because old capsules still reference the tag.",
+    "Never tag or quote secrets, tokens, keys, seeds or credentials.",
+    "Commit code and its capsule together so the map never describes a tree that never existed."
+  ],
+  "updated": "2026-11-27",
+  "iteration": "002-capsule-automation",
+  "syntax": "square-bracketed TAG: prefix followed by an UPPER_SNAKE_CASE name",
+  "description": "Tag dictionary for the obscura.improved fork. Every tag used anywhere in this project is defined here exactly once. Each iterations/<id>/ capsule carries its own copy so the capsule stays readable without the rest of the repository."
+}
