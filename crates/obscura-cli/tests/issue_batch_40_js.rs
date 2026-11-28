@@ -233,6 +233,15 @@ fn click_in_progress_flag_stops_recursive_click_activation() {
 }
 
 #[test]
+fn text_decoder_stream_holds_a_split_utf8_sequence() {
+    let value = eval_stdout(
+        "<p>utf8</p>",
+        "(function(){var d=new TextDecoder();var a=d.decode(Uint8Array.of(0xe2,0x82),{stream:true});var b=d.decode(Uint8Array.of(0xac));return JSON.stringify({a:a,b:b})})()",
+    );
+    assert_eq!(value, "{\"a\":\"\",\"b\":\"€\"}");
+}
+
+#[test]
 fn rtl_document_renders_inline_content_on_the_right() {
     let html = "<html dir=rtl><body style='margin:0'><div style='width:300px'><span id=s>hello</span></div><div dir=ltr><span id=l>hello</span></div></body></html>";
     let value = eval_stdout(

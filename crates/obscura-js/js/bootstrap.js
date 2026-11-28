@@ -10249,12 +10249,45 @@ if (typeof TextDecoder === 'undefined') {
       Object.defineProperty(this, 'encoding', { value: name, enumerable: true });
       Object.defineProperty(this, 'fatal', { value: !!o.fatal, enumerable: true });
       Object.defineProperty(this, 'ignoreBOM', { value: !!o.ignoreBOM, enumerable: true });
+      this._pending = null;
     }
     decode(input, options) {
-      if (input === undefined) return '';
-      const bytes = ArrayBuffer.isView(input)
+      const flushing = input === undefined;
+      const streaming = !flushing && !!(options && options.stream);
+      if (flushing) {
+        if (!this._pending) return '';
+        input = this._pending;
+        this._pending = null;
+      }
+      let bytes = ArrayBuffer.isView(input)
         ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
         : new Uint8Array(input);
+      // A streaming decode may end in the middle of a UTF-8 sequence. Hold the
+      // incomplete tail until the next chunk instead of turning it into U+FFFD.
+      if (this.encoding === 'utf-8' && this._pending) {
+        const joined = new Uint8Array(this._pending.length + bytes.length);
+        joined.set(this._pending);
+        joined.set(bytes, this._pending.length);
+        bytes = joined;
+        this._pending = null;
+      }
+      if (this.encoding === 'utf-8' && streaming) {
+        let cut = bytes.length;
+        for (let back = 1; back <= 3 && back <= bytes.length; back++) {
+          const byte = bytes[bytes.length - back];
+          if ((byte & 0xC0) === 0x80) continue;
+          const needed = (byte & 0xE0) === 0xC0 ? 2
+            : (byte & 0xF0) === 0xE0 ? 3
+            : (byte & 0xF8) === 0xF0 ? 4 : 1;
+          if (needed > back) cut = bytes.length - back;
+          break;
+        }
+        if (cut < bytes.length) {
+          this._pending = bytes.slice(cut);
+          bytes = bytes.subarray(0, cut);
+        }
+      }
+      if (bytes.length === 0) return '';
       // The native UTF-8 decoder also replaces malformed sequences, without JSON or per-byte JS work.
       if (this.encoding === 'utf-8' && !this.fatal && !this.ignoreBOM) {
         return __obscuraCore.ops.op_decode(bytes);
