@@ -3841,6 +3841,20 @@ impl ObscuraJsRuntime {
             > 0
     }
 
+    fn has_host_work_to_service(&self) -> bool {
+        if self.has_pending_network_requests() {
+            return true;
+        }
+        #[cfg(feature = "render")]
+        {
+            self.has_pending_render_resources()
+        }
+        #[cfg(not(feature = "render"))]
+        {
+            false
+        }
+    }
+
     fn next_pending_timeout_delay_ms(&mut self) -> Option<f64> {
         self.evaluate("globalThis.__obscura_nextPendingTimeoutDelay?.() ?? -1")
         .ok()
@@ -4316,7 +4330,6 @@ impl ObscuraJsRuntime {
     {
         let deadline =
             tokio::time::Instant::now() + tokio::time::Duration::from_millis(max_total_ms);
-        let mut tick_ms: u64 = 1;
         loop {
             #[cfg(feature = "render")]
             self.service_render_resources();
@@ -4335,12 +4348,16 @@ impl ObscuraJsRuntime {
             if tokio::time::Instant::now() >= deadline {
                 return false;
             }
-            // Return between browser turns even when a framework keeps its
-            // posted-task queue ready. A run-to-idle wait can spend the whole
-            // slice in JS, then repeatedly observe expired sleeps without
-            // yielding to the network reactor.
+            // Keep the poll slice well clear of the repeated 1 ms timeout
+            // that used to cancel the event-loop wait before Tokio's timer
+            // driver could fire. A page with an active rendering queue then
+            // delivered its 25/75/150 ms timers together near the promise
+            // deadline. The slice still services page-transport resources and
+            // yields a continuously ready queue, but is long enough for the
+            // timer wheel to advance.
+            const WAIT_SLICE_MS: u64 = 16;
             let slice_deadline = (tokio::time::Instant::now()
-                + tokio::time::Duration::from_millis(tick_ms)).min(deadline);
+                + tokio::time::Duration::from_millis(WAIT_SLICE_MS)).min(deadline);
             let turn = tokio::time::timeout_at(
                 slice_deadline, self.run_cooperative_event_loop_tick(),
             ).await;
@@ -4350,15 +4367,15 @@ impl ObscuraJsRuntime {
             if done_check(self) {
                 return true;
             }
-            if matches!(turn, Ok(Ok(true)) | Ok(Err(_))) {
-                // An idle loop or repeated page error must not spin while
-                // an unresolvable promise remains pending.
-                tokio::time::sleep_until(slice_deadline).await;
-                tick_ms = (tick_ms * 2).min(50);
-            } else {
-                // A busy turn may already exceed the slice. An expired sleep
-                // is not a yield; let I/O and other tasks make progress now.
-                tokio::task::yield_now().await;
+            match turn {
+                Ok(Ok(true)) if !self.has_host_work_to_service() => {
+                    // deno_core reached full idle and no host transfer can
+                    // resolve the promise. Sleep out the remaining deadline.
+                    tokio::time::sleep_until(deadline).await;
+                }
+                // A busy turn, idle JS with pending image/network work, or an
+                // expired slice must service host work and yield.
+                _ => tokio::task::yield_now().await,
             }
         }
     }
@@ -22253,6 +22270,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.value.unwrap().as_f64().unwrap() as i64, 42);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cdp_promise_wait_preserves_page_timer_spacing() {
+        let mut rt = setup_runtime("<html><body></body></html>");
+        // Schedule inside the promise executor so the measurement starts after
+        // the CDP expression itself has compiled and begun executing.
+        let result = rt
+            .evaluate_for_cdp(
+                r#"new Promise(resolve => {
+                    const samples = [];
+                    let last = performance.now();
+                    const after = (delay, label, next) => setTimeout(() => {
+                        const now = performance.now();
+                        samples.push([label, now - last]);
+                        last = now;
+                        next();
+                    }, delay);
+                    // Keep the rendering-opportunity queue continuously ready
+                    // while the CDP promise waits, as an animation page does.
+                    const frame = () => {
+                        if (performance.now() - last < 300) requestAnimationFrame(frame);
+                    };
+                    requestAnimationFrame(frame);
+                    // Each timer is scheduled from inside the previous task, so
+                    // synchronous CDP setup cannot legitimately make two due at
+                    // once. Their spacing must survive the promise wait.
+                    after(50, "first", () => {
+                        after(40, "second", () => {
+                            after(50, "third", () => resolve(samples));
+                        });
+                    });
+                })"#,
+                true,
+                true,
+            )
+            .await
+            .unwrap();
+        let samples = result.value.unwrap();
+        let samples = samples.as_array().unwrap();
+        assert_eq!(samples.len(), 3, "all page timers must fire: {samples:?}");
+        let first = samples[0][1].as_f64().unwrap();
+        assert!(
+            first < 200.0,
+            "the 50 ms timer waited for the promise deadline: {samples:?}"
+        );
+        let gaps: Vec<f64> = samples
+            .iter()
+            .skip(1)
+            .map(|sample| sample[1].as_f64().unwrap())
+            .collect();
+        assert!(
+            gaps[0] >= 20.0 && gaps[1] >= 20.0,
+            "timers scheduled from later tasks were delivered in one batch: {samples:?}"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
