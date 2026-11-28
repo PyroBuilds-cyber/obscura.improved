@@ -2001,22 +2001,41 @@ impl Page {
     async fn fetch_intercepted_script(
         &self, url: &Url, initiator: &Url, request_id: &str,
     ) -> Result<(String, Response), ObscuraNetError> {
+        let (method, response) = self
+            .fetch_intercepted_resource(url, initiator, request_id, ResourceType::Script)
+            .await?;
+        Ok((method, response))
+    }
+
+    /// Pause one static subresource on the CDP Fetch channel and obey the
+    /// client's verdict. Scripts and stylesheets share this path so a matching
+    /// Fetch pattern pauses instead of silently blocking (#643).
+    async fn fetch_intercepted_resource(
+        &self,
+        url: &Url,
+        initiator: &Url,
+        request_id: &str,
+        resource_kind: ResourceType,
+    ) -> Result<(String, Response), ObscuraNetError> {
         use obscura_js::ops::{InterceptedRequest, InterceptResolution};
         let headers = self.http_client.extra_headers.read().await.clone();
         let (resolver, resolution) = tokio::sync::oneshot::channel();
         let tx = self.intercept_tx.as_ref().ok_or_else(|| ObscuraNetError::Network("net::ERR_ABORTED".into()))?;
         tx.send(InterceptedRequest { request_id: request_id.into(), page_id: self.id.clone(),
             url: url.to_string(), method: "GET".into(), headers: headers.clone(),
-            resource_type: "Script".into(), resolver })
+            resource_type: match resource_kind {
+                ResourceType::Stylesheet => "Stylesheet".into(),
+                _ => "Script".into(),
+            }, resolver })
             .map_err(|_| ObscuraNetError::Network("net::ERR_ABORTED".into()))?;
-        let request = ResourceRequest::subresource(ResourceType::Script, initiator);
+        let request = ResourceRequest::subresource(resource_kind, initiator);
         match resolution.await {
             Ok(InterceptResolution::Fulfill { status, headers: supplied, body, body_base64 }) => {
                 let bytes = if body_base64.is_empty() { body.into_bytes() } else {
                     BASE64.decode(body_base64).map_err(|error| ObscuraNetError::Network(error.to_string()))?
                 };
                 if bytes.len() > request.max_response_bytes {
-                    return Err(ObscuraNetError::Network("Fulfilled script exceeds the response body limit".into()));
+                    return Err(ObscuraNetError::Network("Fulfilled subresource exceeds the response body limit".into()));
                 }
                 let mut response_headers = std::collections::HashMap::new();
                 for (name, value) in supplied {
@@ -2033,7 +2052,7 @@ impl Page {
                 let response = Response { url: url.clone(), status, headers: response_headers,
                     body: bytes, redirected_from: Vec::new() };
                 let info = obscura_net::RequestInfo { url: url.clone(), method: "GET".into(),
-                    headers, resource_type: ResourceType::Script };
+                    headers, resource_type: resource_kind };
                 self.callbacks.fire_request(&info).await;
                 self.callbacks.fire_response(&info, &response).await;
                 Ok(("GET".into(), response))
@@ -2043,7 +2062,7 @@ impl Page {
                     .map_err(|error| ObscuraNetError::Network(error.to_string()))?
                     .unwrap_or_else(|| url.clone());
                 if !subresource_allowed(self.url.as_ref(), target.as_str()) {
-                    return Err(ObscuraNetError::Network("Blocked script URL scheme".into()));
+                    return Err(ObscuraNetError::Network("Blocked subresource URL scheme".into()));
                 }
                 let method = method.unwrap_or_else(|| "GET".into());
                 #[cfg(feature = "stealth")]
@@ -2365,6 +2384,7 @@ impl Page {
             let stealth_client = self.stealth_client.clone();
             let callbacks = self.callbacks.clone();
             let initiator = document_url.clone();
+            let page = &*self;
             use futures::StreamExt as _;
             let results: Vec<_> =
                 futures::stream::iter(batch.into_iter().map(|(key, requested_url, depth)| {
@@ -2374,6 +2394,33 @@ impl Page {
                     let callbacks = callbacks.clone();
                     let initiator = initiator.clone();
                     async move {
+                        if page.intercept_enabled
+                            && page.intercept_tx.is_some()
+                            && matches!(requested_url.scheme(), "http" | "https")
+                            && (page.intercept_block_patterns.is_empty()
+                                || page
+                                    .intercept_block_patterns
+                                    .iter()
+                                    .any(|pattern| url_matches_cdp_pattern(pattern, requested_url.as_str())))
+                        {
+                            static NEXT_STYLESHEET_REQUEST: std::sync::atomic::AtomicU64 =
+                                std::sync::atomic::AtomicU64::new(1);
+                            let id = format!(
+                                "style-{}",
+                                NEXT_STYLESHEET_REQUEST
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                            );
+                            let result = page
+                                .fetch_intercepted_resource(
+                                    &requested_url,
+                                    &initiator,
+                                    &id,
+                                    ResourceType::Stylesheet,
+                                )
+                                .await
+                                .map(|(_, response)| response);
+                            return (key, requested_url, depth, result);
+                        }
                         let request =
                             ResourceRequest::subresource(ResourceType::Stylesheet, &initiator);
                         #[cfg(feature = "stealth")]
@@ -11559,6 +11606,55 @@ mod tests {
         (address, peak, open, seen_rx)
     }
 
+    /// A tiny local stylesheet origin that records every request line.
+    #[cfg(feature = "render")]
+    fn spawn_css_server(
+        seconds: u64,
+    ) -> (std::net::SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let thread_seen = seen.clone();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let seen = thread_seen.clone();
+                        std::thread::spawn(move || {
+                            stream.set_nonblocking(false).unwrap();
+                            stream
+                                .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+                                .unwrap();
+                            let mut request = [0u8; 4096];
+                            let read = stream.read(&mut request).unwrap_or(0);
+                            let first = String::from_utf8_lossy(&request[..read])
+                                .lines()
+                                .next()
+                                .unwrap_or_default()
+                                .to_string();
+                            seen.lock().unwrap().push(first);
+                            let body = b"#target{background-color:rgb(255,0,0)}";
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.write_all(body);
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (address, seen)
+    }
+
     /// A page with a transport and arbitrary body markup, wired like `init_js`.
     #[cfg(feature = "render")]
     fn page_with_transport_and_body(id: &str, page_url: &str, body: &str) -> super::Page {
@@ -12203,6 +12299,57 @@ mod tests {
             obscura_js::ops::RENDER_RESOURCE_CONCURRENCY
         );
         assert!(peak >= 2, "loads still run concurrently, observed {peak}");
+    }
+
+    #[cfg(feature = "render")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn stylesheet_interception_pauses_and_obeys_the_client() {
+        use obscura_js::ops::InterceptResolution;
+        for fail in [false, true] {
+            let (address, seen) = spawn_css_server(3);
+            let css = format!("http://{address}/style.css");
+            let mut page = page_with_transport_and_body(
+                "style-intercept",
+                &format!("http://{address}/page"),
+                &format!(r#"<link rel="stylesheet" href="{css}"><div id="target">x</div>"#),
+            );
+            page.js.as_ref().unwrap().set_intercept_page_id("style-intercept");
+            page.intercept_block_patterns = vec!["*style.css".into()];
+            let mut requests = page.enable_interception();
+            let (sheets, paused) = tokio::join!(
+                async move {
+                    let sheets = page.fetch_stylesheets().await;
+                    // Drop the page to close the interception channel; the
+                    // responder below ends when every request is settled.
+                    drop(page);
+                    sheets
+                },
+                async {
+                    let mut kinds = Vec::new();
+                    while let Some(request) = requests.recv().await {
+                        kinds.push(request.resource_type.clone());
+                        let resolution = if fail {
+                            InterceptResolution::Fail { reason: "BlockedByClient".into() }
+                        } else {
+                            InterceptResolution::Continue { url: None, method: None, headers: None, body: None }
+                        };
+                        request.resolver.send(resolution).ok().unwrap();
+                    }
+                    kinds
+                }
+            );
+            assert_eq!(paused, vec!["Stylesheet"], "stylesheet must pause, not block");
+            assert_eq!(sheets.len(), if fail { 0 } else { 1 });
+            let seen = seen.lock().unwrap().clone();
+            if fail {
+                assert!(seen.is_empty(), "an aborted stylesheet reached the sink: {seen:?}");
+            } else {
+                assert!(
+                    seen.iter().any(|line| line.starts_with("GET /style.css ")),
+                    "a continued stylesheet must reach the transport: {seen:?}"
+                );
+            }
+        }
     }
 
     #[cfg(feature = "render")]
