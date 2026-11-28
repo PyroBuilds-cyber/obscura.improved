@@ -1064,7 +1064,7 @@ pub(crate) fn drain_runtime_events(ctx: &mut CdpContext) {
                             "timestamp": event.timestamp,
                             "exceptionDetails": {
                                 "exceptionId": event.exception_id,
-                                "text": "Uncaught",
+                                "text": event.text,
                                 "lineNumber": event.line_number,
                                 "columnNumber": event.column_number,
                                 "scriptId": "",

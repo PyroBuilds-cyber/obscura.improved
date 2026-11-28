@@ -131,7 +131,10 @@ Object.defineProperty(globalThis, "__obscura_binding_called", {
 globalThis.__obscura_errors = [];
 
 globalThis.addEventListener = globalThis.addEventListener || function(){};
-globalThis.onunhandledrejection = function(e) { if (e?.preventDefault) e.preventDefault(); };
+// Keep the handler-shaped default for feature detection, but do not cancel the
+// event: a page's own listener must be the only thing that can suppress the
+// console/CDP report of an unhandled rejection (#1655).
+globalThis.onunhandledrejection = function() {};
 
 globalThis.onerror = function(msg, src, line, col, error) {
   globalThis.__obscura_errors.push({msg: String(msg), src: String(src||""), line, error: String(error||"")});
@@ -12741,6 +12744,24 @@ __obscuraCore.setUnhandledPromiseRejectionHandler((promise, reason) => {
     cancelable: true,
   });
   globalThis.dispatchEvent(event);
+  // A page may silence its own report with preventDefault(), like a browser.
+  // Otherwise record it on every surface: console error for fetch/mcp and
+  // Runtime.exceptionThrown for CDP (#1655).
+  if (!event.defaultPrevented) {
+    const isError = reason instanceof Error;
+    const name = isError ? String(reason.name || "Error") : "";
+    let message = "";
+    let stack = "";
+    try {
+      message = isError
+        ? String(reason.message === undefined ? "" : reason.message)
+        : String(reason);
+      if (isError && typeof reason.stack === "string") stack = reason.stack;
+    } catch {
+      message = "<unprintable rejection>";
+    }
+    __obscuraCore.ops.op_unhandled_rejection(name, message, stack);
+  }
   // Browsers report an unhandled rejection without terminating the page's
   // event loop. Returning true tells deno_core that the host delivered it.
   return true;

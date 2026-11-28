@@ -254,3 +254,51 @@ async fn runtime_events_only_reach_sessions_while_runtime_is_enabled() {
     assert_eq!(retained["result"]["value"], 0.0);
     assert!(events(&ctx, "Runtime.consoleAPICalled").is_empty());
 }
+
+/// #1655: an unhandled promise rejection used to reach no CDP event at all, so
+/// an async boot failure looked like a page that logged nothing. It must arrive
+/// as an exception with Chrome's `Uncaught (in promise)` text.
+#[tokio::test(flavor = "current_thread")]
+async fn navigation_emits_exception_thrown_for_unhandled_rejections() {
+    let mut ctx = CdpContext::new();
+    let (_, session) = create_and_attach(&mut ctx).await;
+    cdp(&mut ctx, 1, "Runtime.enable", json!({}), Some(&session)).await;
+    ctx.pending_events.clear();
+
+    let url = concat!(
+        "data:text/html,<script>",
+        "Promise.reject(new Error('controlled-unhandled-rejection'));",
+        "(async () => { throw new Error('controlled-async-iife-rejection'); })()",
+        "</script>"
+    );
+    cdp(
+        &mut ctx,
+        2,
+        "Page.navigate",
+        json!({"url": url, "waitUntil": "networkidle2"}),
+        Some(&session),
+    )
+    .await;
+
+    let exceptions = events(&ctx, "Runtime.exceptionThrown");
+    assert_eq!(exceptions.len(), 2, "exception events: {exceptions:?}");
+    for (target, params) in &exceptions {
+        assert_eq!(*target, Some(session.as_str()));
+        let details = &params["exceptionDetails"];
+        assert_eq!(details["text"], "Uncaught (in promise)");
+        assert_eq!(details["exception"]["className"], "Error");
+        assert!(details["exception"]["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("controlled-")));
+    }
+    let descriptions: Vec<&str> = exceptions
+        .iter()
+        .filter_map(|(_, params)| params["exceptionDetails"]["exception"]["description"].as_str())
+        .collect();
+    assert!(descriptions
+        .iter()
+        .any(|description| description.contains("controlled-unhandled-rejection")));
+    assert!(descriptions
+        .iter()
+        .any(|description| description.contains("controlled-async-iife-rejection")));
+}

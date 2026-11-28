@@ -30096,6 +30096,60 @@ mod tests {
     /// driving later tasks instead of dying on the error and starving every
     /// pending timer.
     #[tokio::test(flavor = "current_thread")]
+    async fn unhandled_rejection_is_reported_as_console_error_and_exception() {
+        let mut rt = setup_runtime("<html><body></body></html>");
+        rt.set_console_messages_enabled(true);
+        rt.set_runtime_events_enabled(true);
+        rt.execute_script(
+            "rejection-report",
+            "Promise.reject(new Error('controlled-unhandled-rejection'));",
+        )
+        .unwrap();
+        rt.run_event_loop_bounded(100).await.unwrap();
+
+        let messages = rt.take_pending_console_messages();
+        assert!(
+            messages.iter().any(|message| message
+                .contains("Uncaught (in promise) Error: controlled-unhandled-rejection")),
+            "console messages: {messages:?}"
+        );
+        let exceptions: Vec<_> = rt
+            .take_pending_runtime_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::Exception(error) => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(exceptions.len(), 1, "exceptions: {exceptions:?}");
+        assert_eq!(exceptions[0].text, "Uncaught (in promise)");
+        assert_eq!(exceptions[0].name, "Error");
+        assert!(exceptions[0]
+            .description
+            .contains("controlled-unhandled-rejection"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn canceled_unhandled_rejection_is_silent() {
+        let mut rt = setup_runtime("<html><body></body></html>");
+        rt.set_console_messages_enabled(true);
+        rt.set_runtime_events_enabled(true);
+        rt.execute_script(
+            "rejection-canceled",
+            r#"addEventListener('unhandledrejection', event => event.preventDefault());
+               Promise.reject(new Error('silenced-rejection'));"#,
+        )
+        .unwrap();
+        rt.run_event_loop_bounded(100).await.unwrap();
+
+        assert!(rt.take_pending_console_messages().is_empty());
+        assert!(!rt
+            .take_pending_runtime_events()
+            .into_iter()
+            .any(|event| matches!(event, RuntimeEvent::Exception(_))));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn unhandled_rejection_does_not_starve_later_tasks() {
         let mut rt = setup_runtime("<html><body></body></html>");
         rt.evaluate(

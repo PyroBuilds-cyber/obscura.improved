@@ -963,6 +963,9 @@ pub struct RuntimeConsoleEvent {
 pub struct RuntimeExceptionEvent {
     pub exception_id: u64,
     pub name: String,
+    /// CDP `exceptionDetails.text`: "Uncaught" for a thrown value, or
+    /// "Uncaught (in promise)" for an unhandled rejection (#1655).
+    pub text: String,
     pub description: String,
     pub url: String,
     pub line_number: i64,
@@ -4108,6 +4111,7 @@ pub(crate) fn record_uncaught_exception(
     state.pending_runtime_events.push_back(RuntimeEvent::Exception(RuntimeExceptionEvent {
         exception_id: state.runtime_exception_counter,
         name: error.name.clone().unwrap_or_else(|| "Error".to_string()),
+        text: "Uncaught".to_string(),
         description: error.stack.clone().unwrap_or_else(|| error.exception_message.clone()),
         url,
         line_number,
@@ -4115,6 +4119,78 @@ pub(crate) fn record_uncaught_exception(
         stack_trace,
         timestamp,
     }));
+}
+
+fn rejection_display(name: &str, message: &str) -> String {
+    match (name.is_empty(), message.is_empty()) {
+        (true, _) => format!("Uncaught (in promise) {message}"),
+        (false, true) => format!("Uncaught (in promise) {name}"),
+        (false, false) => format!("Uncaught (in promise) {name}: {message}"),
+    }
+}
+
+/// #1655: an unhandled promise rejection is page-visible on every surface that
+/// already reports a thrown page error. Record it as a console error (the
+/// fetch/mcp console buffers) and as a CDP `Runtime.exceptionThrown` event, so
+/// an async boot failure cannot look like a page that logged nothing.
+///
+/// Reporting only after dispatch lets `preventDefault()` on the page's
+/// `unhandledrejection` listener suppress it, matching browsers.
+pub(crate) fn record_unhandled_rejection(
+    state: &mut ObscuraState,
+    name: &str,
+    message: &str,
+    stack: &str,
+) {
+    let display = rejection_display(name, message);
+    if state.console_messages_enabled {
+        if state.pending_console_messages.len() >= 1_024 {
+            state.pending_console_messages.pop_front();
+        }
+        let mut entry = format!("[error] {display}");
+        if !stack.is_empty() {
+            entry.push('\n');
+            entry.push_str(stack);
+        }
+        state.pending_console_messages.push_back(entry);
+    }
+    if !state.runtime_events_enabled {
+        return;
+    }
+    state.runtime_exception_counter = state.runtime_exception_counter.saturating_add(1);
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64() * 1_000.0;
+    if state.pending_runtime_events.len() >= 1_024 {
+        state.pending_runtime_events.pop_front();
+    }
+    state.pending_runtime_events.push_back(RuntimeEvent::Exception(RuntimeExceptionEvent {
+        exception_id: state.runtime_exception_counter,
+        name: if name.is_empty() { "Error".to_string() } else { name.to_string() },
+        text: "Uncaught (in promise)".to_string(),
+        description: if stack.is_empty() { display } else { stack.to_string() },
+        url: state.url.clone(),
+        line_number: 0,
+        column_number: 0,
+        stack_trace: Vec::new(),
+        timestamp,
+    }));
+}
+
+#[op2(fast)]
+fn op_unhandled_rejection(
+    state: &OpState,
+    #[string] name: &str,
+    #[string] message: &str,
+    #[string] stack: &str,
+) {
+    // Mirror console.error's stderr line so `obscura fetch` reports a failed
+    // async boot even though its console buffer is off.
+    tracing::error!(target: "obscura::console", "{}", rejection_display(name, message));
+    let page = state.borrow::<SharedState>().clone();
+    let mut page = page.borrow_mut();
+    record_unhandled_rejection(&mut page, name, message, stack);
 }
 
 #[op2(nofast)]
@@ -9102,6 +9178,7 @@ pub fn build_extension() -> Extension {
         op_cssom_stylesheet_clear(),
         op_runtime_events_enabled(),
         op_console_msg(),
+        op_unhandled_rejection(),
         op_report_browser_exception(),
         op_fetch_url(),
         op_fetch_cancel_handle(),

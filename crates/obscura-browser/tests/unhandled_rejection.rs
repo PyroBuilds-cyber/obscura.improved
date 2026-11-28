@@ -46,6 +46,7 @@ async fn rejected_background_promise_does_not_stop_the_page_event_loop() {
         true,
     ));
     let mut page = Page::new("unhandled-rejection-page".to_owned(), context);
+    page.set_console_messages_enabled(true);
     page.navigate(&spawn_page()).await.unwrap();
     page.settle(200).await;
 
@@ -56,5 +57,13 @@ async fn rejected_background_promise_does_not_stop_the_page_event_loop() {
     assert_eq!(
         page.evaluate("document.body.getAttribute('data-ready')"),
         serde_json::json!("true"),
+    );
+    // The fetch/mcp console buffer must carry the rejection too, not only the
+    // page's own listener (#1655).
+    let messages = page.take_pending_console_messages();
+    assert!(
+        messages.iter().any(|message| message
+            .contains("Uncaught (in promise) Error: background failure")),
+        "console messages: {messages:?}"
     );
 }
