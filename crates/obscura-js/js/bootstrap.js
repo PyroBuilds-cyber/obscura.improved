@@ -12278,6 +12278,23 @@ globalThis.__obscura_markTrusted = function(ev) {
 // prototype setter leaves the tracker stale, so the edit is seen as a real
 // user change. When no framework wrapper is present this is identical to a
 // direct assignment.
+globalThis.__obscura_setRangeFromPoint = function(el, x) {
+  if (!el || el.tagName !== 'INPUT' || ((el.getAttribute('type') || 'text').toLowerCase()) !== 'range') return false;
+  if (globalThis.__obscura_isDisabled(el)) return false;
+  var min = parseFloat(el.getAttribute('min')); if (!isFinite(min)) min = 0;
+  var max = parseFloat(el.getAttribute('max')); if (!isFinite(max)) max = 100;
+  if (!(max > min)) return false;
+  var r = el.getBoundingClientRect();
+  if (!(r.width > 0)) return false;
+  var pad = Math.min(8, r.width / 2);
+  var frac = Math.max(0, Math.min(1, (x - r.left - pad) / (r.width - pad * 2)));
+  var step = parseFloat(el.getAttribute('step')); if (!isFinite(step) || step <= 0) step = 1;
+  var value = min + Math.round((min + frac * (max - min) - min) / step) * step;
+  value = Math.max(min, Math.min(max, Number(value.toFixed(10))));
+  if (String(value) === el.value) return false;
+  globalThis.__obscura_setFieldValue(el, 'value', String(value));
+  return true;
+};
 globalThis.__obscura_setFieldValue = function(el, field, value) {
   try {
     let proto = Object.getPrototypeOf(el);

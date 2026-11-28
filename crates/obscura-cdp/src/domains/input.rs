@@ -275,7 +275,9 @@ pub async fn handle(
                             var tag = clickTarget.tagName;\
                             var type = (clickTarget.getAttribute && clickTarget.getAttribute('type') || '').toLowerCase();\
                             if (globalThis.__obscura_isDisabled(clickTarget)) return;\
-                            var checkable = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');\
+                            var checkable = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
+                            var rangeChanged = tag === 'INPUT' && type === 'range'
+                                && globalThis.__obscura_setRangeFromPoint(clickTarget, {x});\
                             var oldChecked = checkable ? globalThis.__obscura_inputChecked(clickTarget) : false;\
                             var oldIndeterminate = checkable ? globalThis.__obscura_inputIndeterminate(clickTarget) : false;\
                             var radioStates = null;\
@@ -313,6 +315,11 @@ pub async fn handle(
                                 try {{ globalThis.__obscura_dispatchDomEvent(clickTarget, globalThis.__obscura_markTrusted(new Event('change', {{bubbles:true}}))); }} catch(e) {{}}\
                                 return;\
                             }}\
+                            if (rangeChanged) {{
+                                try {{ globalThis.__obscura_dispatchDomEvent(clickTarget, globalThis.__obscura_markTrusted(new Event('input', {{bubbles:true}}))); }} catch(e) {{}}
+                                try {{ globalThis.__obscura_dispatchDomEvent(clickTarget, globalThis.__obscura_markTrusted(new Event('change', {{bubbles:true}}))); }} catch(e) {{}}
+                                return;
+                            }}
                             var labelHost = tag === 'LABEL' ? clickTarget : (clickTarget.closest ? clickTarget.closest('label') : null);\
                             var interactiveHost = globalThis.__obscura_interactiveHost(clickTarget);\
                             if (labelHost && !(interactiveHost && labelHost.contains(interactiveHost))) {{\

@@ -149,5 +149,22 @@ async fn issue_batch_40_cdp_regressions() {
             "JSON.stringify(window.__touchLog)", &session, json!({})).await;
         assert_eq!(ended["result"]["result"]["value"],
             "[[\"touchstart\",1,1,10,10],[\"touchend\",0,1,10,10]]", "{ended}");
+
+        let range = evaluate(&mut ws, 18,
+            "document.body.innerHTML='<input id=r type=range min=0 max=100 value=50 style=\"position:absolute;left:0;top:0;width:200px;height:20px\">';window.__rangeEvents=0;var r=document.getElementById('r');r.addEventListener('input',function(){window.__rangeEvents++});r.addEventListener('change',function(){window.__rangeEvents++});'ok'",
+            &session, json!({})).await;
+        assert_eq!(range["result"]["result"]["value"], "ok", "{range}");
+        let press = call(&mut ws, 19, "Input.dispatchMouseEvent", json!({
+            "type":"mousePressed","x":150,"y":10,"button":"left","clickCount":1
+        }), Some(&session)).await;
+        assert!(press.get("error").is_none(), "{press}");
+        let release = call(&mut ws, 20, "Input.dispatchMouseEvent", json!({
+            "type":"mouseReleased","x":150,"y":10,"button":"left","clickCount":1
+        }), Some(&session)).await;
+        assert!(release.get("error").is_none(), "{release}");
+        let changed = evaluate(&mut ws, 21,
+            "document.getElementById('r').value + ',' + window.__rangeEvents",
+            &session, json!({})).await;
+        assert_eq!(changed["result"]["result"]["value"], "76,2", "{changed}");
     }).await;
 }

@@ -5857,11 +5857,111 @@ fn paint_laid_dom_scrolled(
             }
         }
 
+        if input_type.is_some_and(|kind| kind.eq_ignore_ascii_case("range"))
+            && rect.width > 0.0
+            && rect.height > 0.0
+        {
+            let live_value = tree
+                .form_control_state(nid)
+                .and_then(|control| control.value);
+            let value = live_value
+                .as_deref()
+                .or_else(|| node.get_attribute("value"))
+                .and_then(|value| value.parse::<f32>().ok())
+                .unwrap_or(50.0);
+            let min = node
+                .get_attribute("min")
+                .and_then(|value| value.parse::<f32>().ok())
+                .unwrap_or(0.0);
+            let max = node
+                .get_attribute("max")
+                .and_then(|value| value.parse::<f32>().ok())
+                .unwrap_or(100.0);
+            let fraction = if max > min {
+                ((value - min) / (max - min)).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let disabled = node.get_attribute("disabled").is_some();
+            let track_pad = 8.0_f32.min(rect.width / 2.0);
+            let track_x = rect.x + track_pad;
+            let track_width = (rect.width - track_pad * 2.0).max(0.0);
+            let thumb_radius = (rect.height.min(14.0) / 2.0).max(3.0);
+            let center_y = rect.y + rect.height / 2.0;
+            let track_y = center_y - 2.0;
+            let mut paint = Paint::default();
+            paint.anti_alias = true;
+            if let Some(track) = tiny_skia::Rect::from_xywh(track_x, track_y, track_width, 4.0)
+                .map(PathBuilder::from_rect)
+            {
+                paint.set_color(Color::from_rgba8(224, 224, 224, 255));
+                pixmap.fill_path(
+                    &track,
+                    &paint,
+                    FillRule::Winding,
+                    raster_transform(raster_scale),
+                    element_clip_mask,
+                );
+                if fraction > 0.0 {
+                    if let Some(progress) = tiny_skia::Rect::from_xywh(
+                        track_x,
+                        track_y,
+                        track_width * fraction,
+                        4.0,
+                    )
+                    .map(PathBuilder::from_rect)
+                    {
+                        paint.set_color(if disabled {
+                            Color::from_rgba8(176, 176, 176, 255)
+                        } else {
+                            Color::from_rgba8(0, 117, 255, 255)
+                        });
+                        pixmap.fill_path(
+                            &progress,
+                            &paint,
+                            FillRule::Winding,
+                            raster_transform(raster_scale),
+                            element_clip_mask,
+                        );
+                    }
+                }
+            }
+            let thumb_x = track_x + track_width * fraction;
+            if let Some(thumb) = PathBuilder::from_circle(thumb_x, center_y, thumb_radius) {
+                paint.set_color(Color::WHITE);
+                pixmap.fill_path(
+                    &thumb,
+                    &paint,
+                    FillRule::Winding,
+                    raster_transform(raster_scale),
+                    element_clip_mask,
+                );
+                paint.set_color(if disabled {
+                    Color::from_rgba8(160, 160, 160, 255)
+                } else {
+                    Color::from_rgba8(118, 118, 118, 255)
+                });
+                pixmap.stroke_path(
+                    &thumb,
+                    &paint,
+                    &tiny_skia::Stroke {
+                        width: 1.0,
+                        ..Default::default()
+                    },
+                    raster_transform(raster_scale),
+                    element_clip_mask,
+                );
+            }
+        }
+
         // An empty text `<input>`/`<textarea>` shows its `placeholder`
         // attribute as muted text; there is no DOM text node for it (it is
         // not real content), so paint it directly from the attribute instead
         // of going through `paint_text_node`.
-        if !checkable && (name.local.as_ref() == "input" || name.local.as_ref() == "textarea") {
+        if !checkable
+            && !input_type.is_some_and(|kind| kind.eq_ignore_ascii_case("range"))
+            && (name.local.as_ref() == "input" || name.local.as_ref() == "textarea")
+        {
             let live_value = tree
                 .form_control_state(nid)
                 .and_then(|control| control.value);
