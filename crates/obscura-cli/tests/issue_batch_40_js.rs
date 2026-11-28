@@ -166,6 +166,64 @@ fn document_dir_reflects_auto_and_direction_follows_the_cascade() {
 }
 
 #[test]
+fn event_attributes_are_prototype_accessors_and_navigate_event_exists() {
+    let value = eval_stdout(
+        "<button id=b>x</button>",
+        "(function(){var d=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'onclick');var b=document.getElementById('b');b.setAttribute('onclick','window.__attr=(window.__attr||0)+1');b.dispatchEvent(new Event('click'));var n=new NavigateEvent('navigate',{canIntercept:true,navigationType:'push'});var threw=false;try{new NavigateEvent('navigate').intercept()}catch(e){threw=e.name==='SecurityError'}return JSON.stringify({get:typeof d.get,set:typeof d.set,attr:window.__attr,nav:typeof NavigateEvent,navType:n.navigationType,intercept:n.canIntercept,threw:threw})})()",
+    );
+    assert!(value.contains("\"get\":\"function\""), "{value}");
+    assert!(value.contains("\"set\":\"function\""), "{value}");
+    assert!(value.contains("\"attr\":1"), "{value}");
+    assert!(value.contains("\"nav\":\"function\""), "{value}");
+    assert!(value.contains("\"navType\":\"push\""), "{value}");
+    assert!(value.contains("\"intercept\":true"), "{value}");
+    assert!(value.contains("\"threw\":true"), "{value}");
+}
+
+#[test]
+fn canvas2d_rect_is_path_only_and_clip_limits_pixels() {
+    let value = eval_stdout(
+        "<canvas id=c width=4 height=4></canvas>",
+        "(function(){var c=document.getElementById('c');var x=c.getContext('2d');x.beginPath();x.rect(1,1,2,2);x.clip();x.fillStyle='red';x.fillRect(0,0,4,4);var d=x.getImageData(0,0,4,4).data;var on=0;for(var i=3;i<d.length;i+=4){if(d[i])on++}return on+','+(16-on)})()",
+    );
+    assert_eq!(value, "4,12");
+}
+
+#[test]
+fn canvas2d_parses_hsl_and_hsla_colors() {
+    let value = eval_stdout(
+        "<canvas id=c width=2 height=1></canvas>",
+        "(function(){var c=document.getElementById('c');var x=c.getContext('2d');x.fillStyle='hsl(120, 100%, 50%)';x.fillRect(0,0,1,1);x.fillStyle='hsla(0, 100%, 50%, 0.5)';x.fillRect(1,0,1,1);var d=x.getImageData(0,0,2,1).data;return JSON.stringify([d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7]])})()",
+    );
+    assert_eq!(value, "[0,255,0,255,128,0,0,128]");
+}
+
+#[test]
+fn event_source_connects_and_delivers_messages() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind SSE listener");
+    let address = listener.local_addr().expect("SSE listener address");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept SSE request");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        let mut buffer = [0u8; 4096];
+        let _ = stream.read(&mut buffer);
+        let body = "event: greeting\ndata: hello\n\ndata: second\n\n";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(), body
+        );
+        stream.write_all(response.as_bytes()).ok();
+    });
+    let expression = format!(
+        "(async()=>{{const es=new EventSource('http://{address}/events');const seen=[];es.onmessage=e=>seen.push(['message',e.data]);es.addEventListener('greeting',e=>seen.push(['greeting',e.data]));await new Promise(r=>setTimeout(r,1200));es.close();return JSON.stringify(seen)}})()"
+    );
+    let value = eval_stdout("<p>sse</p>", &expression);
+    server.join().ok();
+    assert!(value.contains("[\"greeting\",\"hello\"]"), "{value}");
+    assert!(value.contains("[\"message\",\"second\"]"), "{value}");
+}
+
+#[test]
 fn click_in_progress_flag_stops_recursive_click_activation() {
     let value = eval_stdout(
         "<button id=b>click</button>",

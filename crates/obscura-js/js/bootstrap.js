@@ -12640,6 +12640,28 @@ globalThis.MessageEvent = class extends Event {
     this.ports = Array.isArray(o.ports) ? o.ports.slice() : [];
   }
 };
+globalThis.NavigateEvent = class NavigateEvent extends Event {
+  constructor(type, init = {}) {
+    super(type, init);
+    this.navigationType = init.navigationType || 'push';
+    this.destination = init.destination || null;
+    this.canIntercept = !!init.canIntercept;
+    this.userInitiated = !!init.userInitiated;
+    this.hashChange = !!init.hashChange;
+    this.downloadRequest = init.downloadRequest == null ? null : String(init.downloadRequest);
+    this.info = init.info;
+    this.signal = init.signal || null;
+    this.formData = init.formData || null;
+  }
+  intercept(options = {}) {
+    if (!this.canIntercept) {
+      throw new DOMException('Cannot intercept this navigation', 'SecurityError');
+    }
+    this._interceptOptions = options;
+  }
+  scroll() {}
+};
+_markNative(NavigateEvent);
 globalThis.ProgressEvent = class ProgressEvent extends Event {
   constructor(type, init) {
     super(type, init || {});
@@ -17498,6 +17520,7 @@ class _Canvas2D {
     this.textBaseline = 'alphabetic';
     this.globalAlpha = 1;
     this.globalCompositeOperation = 'source-over';
+    this._clip = null;
     this._stateStack = [];
   }
   _resizeFromCanvas() {
@@ -17543,12 +17566,41 @@ class _Canvas2D {
     }
     const m = css.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
     if (m) return [+m[1],+m[2],+m[3],m[4]!==undefined?Math.round(+m[4]*255):255];
+    const hsl = css.match(/^hsla?\(\s*([+-]?[\d.]+)(?:deg)?[\s,]+([\d.]+)%[\s,]+([\d.]+)%(?:[\s,/]+([\d.]+)(%)?)?\s*\)$/i);
+    if (hsl) {
+      const hue = (((+hsl[1]) % 360) + 360) % 360 / 360;
+      const sat = Math.min(100, Math.max(0, +hsl[2])) / 100;
+      const light = Math.min(100, Math.max(0, +hsl[3])) / 100;
+      const alpha = hsl[4] === undefined ? 255 : Math.round((+hsl[4] / (hsl[5] ? 100 : 1)) * 255);
+      if (sat === 0) {
+        const gray = Math.round(light * 255);
+        return [gray, gray, gray, alpha];
+      }
+      const q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
+      const p = 2 * light - q;
+      const channel = (t) => {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1 / 6) return p + (q - p) * 6 * t;
+        if (t < 1 / 2) return q;
+        if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+        return p;
+      };
+      return [
+        Math.round(channel(hue + 1 / 3) * 255),
+        Math.round(channel(hue) * 255),
+        Math.round(channel(hue - 1 / 3) * 255),
+        alpha,
+      ];
+    }
     const named = {red:[255,0,0,255],green:[0,128,0,255],blue:[0,0,255,255],white:[255,255,255,255],black:[0,0,0,255],yellow:[255,255,0,255],orange:[255,165,0,255],gray:[128,128,128,255],transparent:[0,0,0,0]};
     return named[css] || [0,0,0,255];
   }
   _setPixel(x, y, r, g, b, a) {
     x = Math.round(x); y = Math.round(y);
     if (x < 0 || x >= this._w || y < 0 || y >= this._h) return;
+    const clip = this._clip;
+    if (clip && (x < clip.x || y < clip.y || x >= clip.x + clip.w || y >= clip.y + clip.h)) return;
     const idx = (y * this._w + x) * 4;
     const alpha = (a / 255) * this.globalAlpha;
     if (this.globalCompositeOperation === 'multiply') {
@@ -17560,7 +17612,7 @@ class _Canvas2D {
       this._buf[idx+0] = Math.round(r * alpha + this._buf[idx+0] * (1 - alpha));
       this._buf[idx+1] = Math.round(g * alpha + this._buf[idx+1] * (1 - alpha));
       this._buf[idx+2] = Math.round(b * alpha + this._buf[idx+2] * (1 - alpha));
-      this._buf[idx+3] = Math.min(255, Math.round(a * alpha + this._buf[idx+3] * (1 - alpha)));
+      this._buf[idx+3] = Math.min(255, Math.round(a * this.globalAlpha + this._buf[idx+3] * (1 - alpha)));
     }
   }
   fillRect(x, y, w, h) {
@@ -17692,7 +17744,7 @@ class _Canvas2D {
   bezierCurveTo() {} quadraticCurveTo() {}
   arc(x, y, r, s, e) { if (this._path) this._path.push({t:'A',x,y,r}); }
   arcTo() {}
-  rect(x, y, w, h) { this.fillRect(x, y, w, h); }
+  rect(x, y, w, h) { if (this._path) this._path.push({t:'R',x,y,w,h}); }
   fill() {
     if (!this._path) return;
     const style = this._resolvePaint(this.fillStyle);
@@ -17725,7 +17777,13 @@ class _Canvas2D {
       }
     }
     for (const seg of this._path) {
-      if (seg.t === 'A') {
+      if (seg.t === 'R') {
+        const x0 = Math.max(0, Math.floor(seg.x));
+        const y0 = Math.max(0, Math.floor(seg.y));
+        const x1 = Math.min(this._w, Math.ceil(seg.x + seg.w));
+        const y1 = Math.min(this._h, Math.ceil(seg.y + seg.h));
+        for (let py = y0; py < y1; py++) for (let px = x0; px < x1; px++) put(px, py);
+      } else if (seg.t === 'A') {
         const cx = Math.round(seg.x), cy = Math.round(seg.y), rad = seg.r;
         const r2 = rad * rad;
         for (let py = Math.max(0, cy - rad); py <= Math.min(this._h - 1, cy + rad); py++) {
@@ -17789,9 +17847,23 @@ class _Canvas2D {
     }
     this._markPaintDamage();
   }
-  clip() {}
-  save() { this._stateStack.push({fillStyle: this.fillStyle, strokeStyle: this.strokeStyle, globalAlpha: this.globalAlpha, font: this.font, lineWidth: this.lineWidth}); }
-  restore() { const s = this._stateStack.pop(); if (s) Object.assign(this, s); }
+  clip() {
+    if (!this._path || !this._path.length) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const seg of this._path) {
+      const x = seg.t === 'R' ? seg.x : seg.x;
+      const y = seg.t === 'R' ? seg.y : seg.y;
+      const w = seg.t === 'R' ? seg.w : 0;
+      const h = seg.t === 'R' ? seg.h : 0;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      minX = Math.min(minX, x); minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x + w); maxY = Math.max(maxY, y + h);
+    }
+    if (Number.isFinite(minX)) this._clip = {x:minX, y:minY, w:Math.max(0, maxX-minX), h:Math.max(0, maxY-minY)};
+    this._path = [];
+  }
+  save() { this._stateStack.push({fillStyle: this.fillStyle, strokeStyle: this.strokeStyle, globalAlpha: this.globalAlpha, font: this.font, lineWidth: this.lineWidth, clip: this._clip}); }
+  restore() { const s = this._stateStack.pop(); if (s) { Object.assign(this, s); this._clip = s.clip || null; } }
   translate() {} rotate() {} scale() {}
   setTransform() {} resetTransform() {} transform() {}
   // Gradients used to swallow their colour stops (addColorStop was a no-op), so
@@ -19294,21 +19366,74 @@ function _makeListenerBox(self) {
 
 if (typeof EventSource === 'undefined') {
   globalThis.EventSource = class EventSource {
-    constructor(url, init) {
-      this.url = url;
+    constructor(url, init = {}) {
+      let href;
+      try { href = new URL(String(url), document.baseURI).href; }
+      catch (_) {
+        throw new DOMException("Failed to construct 'EventSource': The URL '" + url + "' is invalid.", 'SyntaxError');
+      }
+      this.url = href;
       this.readyState = 0; // CONNECTING
-      this.withCredentials = !!(init && init.withCredentials);
+      this.withCredentials = !!init.withCredentials;
+      this.lastEventId = '';
       this.onopen = null; this.onmessage = null; this.onerror = null;
+      this._closed = false;
       _makeListenerBox(this);
-      Promise.resolve().then(() => {
-        if (this.readyState !== 0) return;
-        this.readyState = 1; // OPEN
-        const ev = new Event('open');
-        if (typeof this.onopen === 'function') { try { this.onopen(ev); } catch (e) {} }
-        try { this.dispatchEvent(ev); } catch (e) {}
-      });
+      Promise.resolve().then(() => this._connect());
     }
-    close() { this.readyState = 2; }
+    _emit(type, event) {
+      globalThis.__obscura_markTrusted(event);
+      const handler = this['on' + type];
+      if (typeof handler === 'function') { try { handler.call(this, event); } catch (e) {} }
+      try { this.dispatchEvent(event); } catch (e) {}
+    }
+    async _connect() {
+      try {
+        const response = await _fetch(this.url, {
+          headers: { Accept: 'text/event-stream' },
+          credentials: this.withCredentials ? 'include' : 'same-origin',
+        });
+        if (this._closed) return;
+        if (!response.ok) throw new Error('EventSource response ' + response.status);
+        this.readyState = 1;
+        this._emit('open', new Event('open'));
+        const text = await response.text();
+        if (this._closed) return;
+        this._parse(text);
+        this.readyState = 2;
+        this._emit('error', new Event('error'));
+      } catch (e) {
+        if (this._closed) return;
+        this.readyState = 2;
+        this._emit('error', new Event('error'));
+      }
+    }
+    _parse(text) {
+      let data = [], eventType = 'message', id = this.lastEventId;
+      const origin = new URL(this.url).origin;
+      const flush = () => {
+        if (!data.length) { eventType = 'message'; return; }
+        const event = new MessageEvent(eventType || 'message', {
+          data: data.join('\n'), origin: origin, lastEventId: id,
+        });
+        this.lastEventId = id;
+        data = []; eventType = 'message';
+        this._emit(event.type, event);
+      };
+      for (const line of text.split(/\r\n|\r|\n/)) {
+        if (line === '') { flush(); continue; }
+        if (line[0] === ':') continue;
+        const colon = line.indexOf(':');
+        const field = colon < 0 ? line : line.slice(0, colon);
+        let value = colon < 0 ? '' : line.slice(colon + 1);
+        if (value[0] === ' ') value = value.slice(1);
+        if (field === 'data') data.push(value);
+        else if (field === 'event') eventType = value;
+        else if (field === 'id') id = value;
+      }
+      flush();
+    }
+    close() { this._closed = true; this.readyState = 2; }
     static CONNECTING = 0; static OPEN = 1; static CLOSED = 2;
   };
 }
