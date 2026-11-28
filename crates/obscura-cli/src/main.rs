@@ -2066,6 +2066,29 @@ fn extract_readable_text(dom: &obscura_dom::DomTree, node_id: obscura_dom::NodeI
 
 const SCRAPE_PAGES_PER_WORKER: usize = 64;
 
+#[derive(Debug)]
+enum WorkerRequestError {
+    /// A complete JSON response from a live worker. The worker can serve
+    /// another page, even though this page failed.
+    Response(String),
+    /// stdin/stdout failed, the worker exited, or the response was malformed.
+    /// The process is no longer safe to reuse and the task may be retried once
+    /// on a fresh worker.
+    Transport(String),
+}
+
+impl WorkerRequestError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Response(message) | Self::Transport(message) => message,
+        }
+    }
+
+    fn is_transport(&self) -> bool {
+        matches!(self, Self::Transport(_))
+    }
+}
+
 struct ScrapeWorker {
     child: Child,
     stdin: ChildStdin,
@@ -2074,35 +2097,47 @@ struct ScrapeWorker {
 }
 
 impl ScrapeWorker {
-    async fn request(&mut self, command: &serde_json::Value) -> Result<serde_json::Value, String> {
-        let mut line = serde_json::to_string(command).map_err(|error| error.to_string())?;
+    async fn request(
+        &mut self,
+        command: &serde_json::Value,
+    ) -> Result<serde_json::Value, WorkerRequestError> {
+        let mut line = serde_json::to_string(command)
+            .map_err(|error| WorkerRequestError::Transport(error.to_string()))?;
         line.push('\n');
         self.stdin
             .write_all(line.as_bytes())
             .await
-            .map_err(|_| "Write failed".to_string())?;
+            .map_err(|_| WorkerRequestError::Transport("Write failed".to_string()))?;
         self.stdin
             .flush()
             .await
-            .map_err(|_| "Write failed".to_string())?;
+            .map_err(|_| WorkerRequestError::Transport("Write failed".to_string()))?;
 
         let mut response_line = String::new();
         let bytes = self
             .reader
             .read_line(&mut response_line)
             .await
-            .map_err(|_| "Read failed".to_string())?;
+            .map_err(|_| WorkerRequestError::Transport("Read failed".to_string()))?;
         if bytes == 0 {
-            return Err("Read failed".to_string());
+            return Err(WorkerRequestError::Transport("Read failed".to_string()));
         }
 
         let response: serde_json::Value = serde_json::from_str(response_line.trim())
-            .unwrap_or_else(|_| serde_json::json!({"ok": false}));
+            .map_err(|error| {
+                WorkerRequestError::Transport(format!("Invalid worker response: {error}"))
+            })?;
         if !response["ok"].as_bool().unwrap_or(false) {
-            return Err(response["error"]
+            let message = response["error"]
                 .as_str()
                 .unwrap_or("worker command failed")
-                .to_string());
+                .to_string();
+            // Only a worker-reported transport error is retryable. Navigation
+            // and protocol errors are complete responses from a live worker.
+            if response["errorKind"].as_str() == Some("transport") {
+                return Err(WorkerRequestError::Transport(message));
+            }
+            return Err(WorkerRequestError::Response(message));
         }
         Ok(response["result"].clone())
     }
@@ -2264,6 +2299,110 @@ impl ScrapePool {
     }
 }
 
+/// Count a finished page and either recycle the worker at the page cap or put
+/// it back in the pool. A navigation error still consumed the worker's page
+/// state, so it counts toward the cap as well.
+async fn finish_scrape_worker(pool: &ScrapePool, mut worker: ScrapeWorker) {
+    worker.served = worker.served.saturating_add(1);
+    if worker.served >= SCRAPE_PAGES_PER_WORKER {
+        worker.terminate().await;
+    } else {
+        pool.release(worker).await;
+    }
+}
+
+fn scrape_error_result(url: &str, error: String, task_start: Instant) -> serde_json::Value {
+    serde_json::json!({
+        "url": url,
+        "error": error,
+        "time_ms": task_start.elapsed().as_millis(),
+    })
+}
+
+/// Run one URL, retrying once only after a transport failure. A valid error
+/// response means the worker is still alive and must go back to the pool; a
+/// timeout means it is wedged and must be terminated without retry.
+async fn scrape_worker_task(
+    pool: &ScrapePool,
+    url: &str,
+    eval: Option<&str>,
+    lazy_js: bool,
+    worker_id: usize,
+    task_start: Instant,
+    worker_timeout: Duration,
+) -> serde_json::Value {
+    let deadline = tokio::time::Instant::now() + worker_timeout;
+    let mut last_transport_error = None;
+
+    for attempt in 1..=2 {
+        let mut worker = match pool.acquire().await {
+            Ok(worker) => worker,
+            Err(error) => return scrape_error_result(url, error, task_start),
+        };
+
+        let attempt_result = tokio::time::timeout_at(deadline, async {
+            let nav_cmd = serde_json::json!({
+                "cmd": "navigate",
+                "url": url,
+                "lazyJs": lazy_js,
+            });
+            let nav_resp = worker.request(&nav_cmd).await?;
+            let title = nav_resp["title"].as_str().unwrap_or("").to_string();
+
+            let eval_result = if let Some(expr) = eval {
+                worker
+                    .request(&serde_json::json!({
+                        "cmd": "evaluate",
+                        "expression": expr,
+                    }))
+                    .await?
+            } else {
+                serde_json::Value::Null
+            };
+
+            Ok::<serde_json::Value, WorkerRequestError>(serde_json::json!({
+                "url": url,
+                "title": title,
+                "eval": eval_result,
+                "time_ms": task_start.elapsed().as_millis(),
+                "worker": worker_id,
+            }))
+        })
+        .await;
+
+        match attempt_result {
+            Ok(Ok(result)) => {
+                finish_scrape_worker(pool, worker).await;
+                return result;
+            }
+            Ok(Err(error)) if !error.is_transport() => {
+                let message = error.message().to_string();
+                finish_scrape_worker(pool, worker).await;
+                return scrape_error_result(url, message, task_start);
+            }
+            Ok(Err(error)) => {
+                last_transport_error = Some(error.message().to_string());
+                worker.terminate().await;
+                if attempt == 2 || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            Err(_) => {
+                // A timed-out worker may be stuck in native code; it is not
+                // safe to release and it gets no retry.
+                worker.terminate().await;
+                return scrape_error_result(url, "timeout".to_string(), task_start);
+            }
+        }
+    }
+
+    scrape_error_result(
+        url,
+        last_transport_error.unwrap_or_else(|| "worker transport failed".to_string()),
+        task_start,
+    )
+}
+
 async fn run_parallel_scrape(
     urls: Vec<String>,
     eval: Option<String>,
@@ -2330,73 +2469,16 @@ async fn run_parallel_scrape(
 
         async move {
             let task_start = Instant::now();
-            let mut worker = match pool.acquire().await {
-                Ok(worker) => worker,
-                Err(error) => {
-                    return serde_json::json!({
-                        "url": url,
-                        "error": error,
-                        "time_ms": task_start.elapsed().as_millis(),
-                    });
-                }
-            };
-
-            let worker_result: Result<serde_json::Value, String> =
-                match timeout(worker_timeout, async {
-                    let nav_cmd = serde_json::json!({
-                        "cmd": "navigate",
-                        "url": url.clone(),
-                        "lazyJs": lazy_js,
-                    });
-                    let nav_resp = worker.request(&nav_cmd).await?;
-                    let title = nav_resp["title"].as_str().unwrap_or("").to_string();
-
-                    let eval_result = if let Some(ref expr) = *eval {
-                        worker
-                            .request(&serde_json::json!({
-                                "cmd": "evaluate",
-                                "expression": expr,
-                            }))
-                            .await?
-                    } else {
-                        serde_json::Value::Null
-                    };
-
-                    Ok(serde_json::json!({
-                        "url": url.clone(),
-                        "title": title,
-                        "eval": eval_result,
-                        "time_ms": task_start.elapsed().as_millis(),
-                        "worker": i,
-                    }))
-                })
-                .await
-                {
-                    Ok(result) => result,
-                    Err(_) => Err("timeout".to_string()),
-                };
-
-            match worker_result {
-                Ok(result) => {
-                    worker.served = worker.served.saturating_add(1);
-                    if worker.served >= SCRAPE_PAGES_PER_WORKER {
-                        // Bound per-process page growth on long crawls. The next
-                        // task creates a replacement worker through acquire().
-                        worker.terminate().await;
-                    } else {
-                        pool.release(worker).await;
-                    }
-                    result
-                }
-                Err(error) => {
-                    worker.terminate().await;
-                    serde_json::json!({
-                        "url": url,
-                        "error": error,
-                        "time_ms": task_start.elapsed().as_millis(),
-                    })
-                }
-            }
+            scrape_worker_task(
+                &pool,
+                &url,
+                eval.as_deref(),
+                lazy_js,
+                i,
+                task_start,
+                worker_timeout,
+            )
+            .await
         }
     })
     .await;
@@ -2612,7 +2694,7 @@ mod tests {
         extract_readable_text, fetch_original_bytes, is_quiet_command, link_kind_from_rel,
         merge_proxy, merge_user_agent, normalize_v8_flags, read_urls_from_file, resolve_asset_url,
         select_log_filter, write_or_print, write_or_print_bytes, Args, Command, DumpFormat,
-        DEFAULT_V8_FLAGS,
+        WorkerRequestError, DEFAULT_V8_FLAGS,
     };
     use clap::Parser;
     use obscura_dom::parse_html;
@@ -3441,5 +3523,16 @@ mod tests {
         assert_eq!(lines.len(), 1, "got {lines:?}");
         assert!(lines[0].contains("\"https://example.test/ok.html\""));
         assert!(lines[0].contains("\"iframe\""));
+    }
+
+    #[test]
+    fn worker_response_errors_are_reusable_but_transport_errors_are_retryable() {
+        let navigation = WorkerRequestError::Response("Network error".to_string());
+        assert_eq!(navigation.message(), "Network error");
+        assert!(!navigation.is_transport());
+
+        let transport = WorkerRequestError::Transport("Read failed".to_string());
+        assert_eq!(transport.message(), "Read failed");
+        assert!(transport.is_transport());
     }
 }

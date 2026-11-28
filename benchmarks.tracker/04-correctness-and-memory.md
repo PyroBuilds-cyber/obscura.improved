@@ -66,11 +66,31 @@ gain is unquantified. Do not assign them a percentage without a new capture benc
 **Change:** persistent scrape workers, recycled after 64 pages, with parallel startup.
 Committed in `d569c60`.
 
-**Evidence:** worker navigation suite **11/11** (session state persists, globals reset,
-separate workers do not share cookies, transport failure recovers) and worker readiness
-**4/4**. No isolated before/after throughput benchmark for the worker pool exists in the
-committed record; the connection-pool set above is about TCP reuse and is not a worker-pool
-speed claim.
+**Evidence:** worker navigation suite **12/12** (session state persists, globals reset,
+separate workers do not share cookies, navigation and protocol errors are typed, transport
+failure recovers) and worker readiness **4/4**. No isolated before/after throughput
+benchmark for the worker pool exists in the committed record; the connection-pool set
+above is about TCP reuse and is not a worker-pool speed claim.
+
+### Phase 2.1 error isolation
+
+**Change:** a complete worker error response is no longer treated as a dead process. The
+worker returns `errorKind: navigation|protocol`; the CLI releases that healthy worker. A
+stdin/stdout/EOF/malformed-response failure terminates it and retries the URL exactly once.
+A timeout terminates it and fails the URL without retry. The 64-page recycle counter
+counts page-level errors as well as successes.
+
+**Evidence:** CLI unit suite **61/61** (including the release-vs-retry classification),
+worker navigation **12/12**, worker readiness **4/4**. Release-binary branch smoke:
+
+| Case | Observation |
+|---|---|
+| navigation error then valid page | one worker PID for both; first result error, second `OK` in 1.501 s |
+| live worker killed mid-navigation | replacement worker; `Slow OK` in 2.208 s, no error in result |
+| 2 s navigation timeout | exactly one HTTP request; `timeout` result in 2.006 s; no retry |
+
+These are correctness checks, not latency benchmarks. The branch smoke ran on a local
+fixture with the release binary; no throughput percentage is claimed.
 
 ## Meta-refresh gate
 

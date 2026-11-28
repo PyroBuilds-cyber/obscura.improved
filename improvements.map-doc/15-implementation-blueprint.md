@@ -26,9 +26,10 @@
 | 1.3 — No-JS fast path | **Landed, gated** | `Page::set_lazy_js(true)` keeps a script/frame-free document in native DOM state and skips `init_js`; `fetch`/`scrape` enable it only without eval, screenshot, or Markdown. `<script>`/`<iframe>`/`<frame>`/`<meta http-equiv=refresh>` opt back in; `OBSCURA_LAZY_JS=0` restores eager init. 24-page wall: c1 0.238 → 0.042 s (5.69×), c4 0.112 → 0.053 s (2.09×). 96-page process-tree profile: c1 CPU −92.0%, peak RSS −44.1%; c4 CPU −90.3%, peak RSS −56.7%. Parity: static/scripted text, HTML, Markdown, `scrape --eval`, meta refresh; lazy tests 2/2. |
 | 1.4 — Settle policy | Not started | Requires a correctness corpus for hydration timers before changing the 150 ms quiet window. |
 | 2.3 — Connection pool | **Reverted, not justified** | Fresh-eyes HTTPS crawl (16 same-origin pages, document+CSS+JS = 48 requests, 6 interleaved rounds) at c1/c2: HEAD already reused one connection per worker (median accepts 1 at c1, 2 at c2; wall 0.358/0.275 s, CPU 0.180/0.164 s). The pooled per-navigation build matched accepts but was 13–16 ms slower and reset cookies/localStorage per URL. The earlier 12→1 A/B compared against an intermediate per-navigation rebuild, not HEAD. Pool API and per-nav rebuild removed; worker session semantics restored. |
-| 2.1/2.2, 2.4, 3–6 | Not started | Worker hardening/isolate strategy, adaptive concurrency, parser/DOM, layout/raster, serialization, storage/startup. |
+| 2.1 — Worker hardening (error isolation) | **Landed, verified; supervision remains** | Worker responses now carry `errorKind`; a valid navigation/protocol error releases the healthy worker, a stdin/stdout/EOF/malformed-response failure terminates it and retries the page once, and a timeout terminates without retry. The 64-page recycle counts page-level errors. Tests: worker navigation 12/12, readiness 4/4, CLI unit 1/1. Branch smoke: navigation error + next page reused one worker PID; killed worker retried and returned `Slow OK` in 2.208 s; 2 s timeout made exactly one HTTP request and returned `timeout`. Job-object supervision, handle-leak alarm and warm spares remain. |
+| 2.2, 2.4, 3–6 | Not started | Isolate strategy, adaptive concurrency, parser/DOM, layout/raster, serialization, storage/startup. |
 
-**Checks run:** release build with `--features render`; worker session/isolation suite 11/11; browser `isolated_copy` 1/1 and `connection_copy` 1/1; CDP capture gates 4/4; MCP capture test with `--features render` 1/1; earlier full CDP 212/212, MCP 58/58, browser screenshot 3/3 and JS retained-body 3/3. Phase 1.3 also ran: release build with render, browser lazy-JS test 1/1, worker navigation 11/11, worker readiness 4/4, and fetch/scrape parity on static, scripted, HTML, Markdown and eval fixtures. Full browser library is 209/213 under `cargo test --test-threads=1`: four cases depend on `OBSCURA_ALLOW_PRIVATE_NETWORK`/timing and pass individually; they are test-process isolation issues, not capture failures. Full `obscura-net` is 161/162 for the same reason (the custom-CA case passes alone). `cargo nextest` is not installed, so the suite is run with serial `cargo test`.
+**Checks run:** release build with `--features render`; worker session/isolation suite 12/12 (Phase 2.1 added the typed protocol-error case); worker readiness 4/4; CLI worker-classification unit 1/1; browser `isolated_copy` 1/1 and `connection_copy` 1/1; CDP capture gates 4/4; MCP capture test with `--features render` 1/1; earlier full CDP 212/212, MCP 58/58, browser screenshot 3/3 and JS retained-body 3/3. Phase 1.3 also ran: release build with render, browser lazy-JS test 1/1, worker navigation 11/11, worker readiness 4/4, and fetch/scrape parity on static, scripted, HTML, Markdown and eval fixtures. Full browser library is 209/213 under `cargo test --test-threads=1`: four cases depend on `OBSCURA_ALLOW_PRIVATE_NETWORK`/timing and pass individually; they are test-process isolation issues, not capture failures. Full `obscura-net` is 161/162 for the same reason (the custom-CA case passes alone). `cargo nextest` is not installed, so the suite is run with serial `cargo test`.
 
 ---
 
@@ -109,10 +110,27 @@ All 96 URLs completed with title `pool` and zero task errors in every measured r
 
 ### 2.1 Worker pool hardening
 
-- Already started: parallel startup, pooled workers, recycle at 64.
-- Add: job-object supervision, handle-leak alarm, crash restart, warm-spare workers.
+**Landed (2026-11-28), error isolation.** The worker response now carries an
+`errorKind` (`navigation` or `protocol`). The CLI keeps a worker after a complete JSON
+error response: the page failed, but the process is healthy, so it is released back to
+the pool and the next URL reuses it. A stdin/stdout write or read failure, EOF, or a
+malformed response means the worker is no longer safe; it is terminated and the page is
+retried exactly once on a fresh worker. A timeout is different: the worker may be stuck
+in native code, so it is terminated and the page fails with `timeout`, with no retry.
+The 64-page recycle counter now counts both successful pages and page-level errors,
+because both consumed the worker's page state.
 
-**Expected:** removes process spawn from per-URL cost (already partly realized).
+**Measured:** release binary, local fixture. A navigation error followed by a slow good
+page kept one worker PID and returned the good page in 1.501 s. Killing the live worker
+mid-navigation produced one transport failure, a replacement worker, and `Slow OK` in
+2.208 s. A 2 s timeout made exactly one HTTP request, returned `timeout` in 2.006 s, and
+did not retry. Tests: worker navigation 12/12, readiness 4/4, CLI classification unit
+1/1.
+
+**Remaining:** job-object supervision, handle-leak alarm, warm-spare workers. The pool
+still relies on `kill_on_drop` for abandoned children and does not yet keep a spare
+process warm.
+
 **Gate:** a poisoned page cannot take down the pool; no cross-URL state.
 
 ### 2.2 Isolate strategy

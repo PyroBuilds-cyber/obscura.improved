@@ -310,6 +310,7 @@ fn transport_failure_preserves_error_envelope_and_worker_recovers() {
     let failed = worker.send(json!({ "cmd": "navigate", "url": server.url("/disconnect") }));
     assert_eq!(failed["ok"], false, "{failed}");
     assert!(failed["error"].as_str().is_some());
+    assert_eq!(failed["errorKind"], "navigation", "{failed}");
     assert!(failed.get("result").is_none(), "{failed}");
     assert_eq!(worker.navigate(&server.url("/missing"))["status"], 404);
     assert_eq!(worker.send(json!({ "cmd": "title" }))["result"], "Missing");
@@ -326,6 +327,17 @@ fn transport_failure_preserves_error_envelope_and_worker_recovers() {
         "Missing"
     );
     assert_eq!(worker.send(json!({ "cmd": "shutdown" }))["result"], "bye");
+}
+
+#[test]
+fn protocol_errors_are_typed_and_the_worker_recovers() {
+    let server = Server::new();
+    let mut worker = Worker::new();
+    let failed = worker.send(json!({ "cmd": "not-a-real-command" }));
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed["errorKind"], "protocol", "{failed}");
+    assert!(failed["error"].as_str().is_some());
+    assert_eq!(worker.navigate(&server.url("/ok"))["status"], 200);
 }
 
 #[cfg(feature = "stealth")]

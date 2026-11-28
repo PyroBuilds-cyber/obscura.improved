@@ -175,9 +175,18 @@ script, image, or child frame's response. HTTP errors such as 404 and 503 still
 return `ok: true`: the server responded and the error document can be inspected
 with `dump_html`, `dump_text`, or `evaluate`. Navigation without an HTTP response,
 such as `about:blank`, a `data:` URL, or a tracker blocked before the request,
-returns `status: null`. A transport or
-navigation failure retains the existing `{"ok":false,"error":"..."}` envelope
-without a `result` object.
+returns `status: null`. A page-level failure returns the existing
+`{"ok":false,"error":"..."}` envelope without a `result`, plus an `errorKind`:
+
+```json
+{"ok":false,"error":"Network error: ...","errorKind":"navigation"}
+```
+
+`errorKind` is `navigation` for a page/navigation failure and `protocol` for a
+malformed command. Both are complete responses from a live worker, so the CLI
+returns that worker to the pool. If stdin/stdout fails or the process exits,
+there is no envelope at all; the CLI terminates the worker and retries the page
+once. A timeout is terminal and is never retried.
 
 The status field is additive. Navigation timing and the other worker commands
 are unchanged.

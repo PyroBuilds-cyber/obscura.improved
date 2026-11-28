@@ -192,10 +192,14 @@ obscura scrape [OPTIONS] <URLS>...
 4. `batch::run_bounded` keeps `concurrency` futures alive, preserving input order.
 5. For each URL:
    - acquire a worker (pop from pool or spawn a replacement);
-   - send `{"cmd":"navigate","url":...}`;
+   - send `{"cmd":"navigate","url":...,"lazyJs":...}`;
    - optional `{"cmd":"evaluate","expression":...}`;
-   - on success, increment `served`; if `served >= 64`, terminate the worker, else release it;
-   - on error/timeout, terminate the worker (it is not reused after a failure).
+   - on success, or on a complete `errorKind: navigation|protocol` response, increment
+     `served`; if `served >= 64`, terminate the worker, else release it. A page-level
+     error does not poison the process;
+   - on stdin/stdout/EOF/malformed-response failure, terminate the worker and retry
+     the URL once on a fresh worker, bounded by the task deadline;
+   - on timeout, terminate the worker and fail the URL with `timeout`; do not retry.
 6. Shut down remaining workers gracefully (5 s), then kill.
 7. Emit JSON summary:
    ```json
@@ -214,14 +218,19 @@ obscura scrape [OPTIONS] <URLS>...
 
 | Command | Result |
 |---------|--------|
-| `navigate {url, waitUntil?}` | `{title, url, status}`; creates a **fresh context+page** |
+| `navigate {url, waitUntil?, lazyJs?}` | `{title, url, status}`; reuses the worker's context/page, replaces the document |
+| `navigate` failure | `{ok:false, error, errorKind:"navigation"}`; worker remains usable |
 | `evaluate {expression}` | JSON value; awaits promises with a 30 s cap |
 | `title` | current title |
 | `dump_html` | serialized HTML |
 | `dump_text` | body/document text |
 | `shutdown` | exits |
 
-`waitUntil` is a strict enum: `load`, `domcontentloaded`, `networkidle0`, `networkidle2`; an unknown value is a parse error, not a silent fallback.
+`waitUntil` is a strict enum: `load`, `domcontentloaded`, `networkidle0`, `networkidle2`; an unknown value is a parse error, not a silent fallback. A malformed command returns `errorKind: "protocol"` and the worker continues.
+
+A worker keeps one context/page for its lifetime. Same-origin cookies and localStorage
+persist across navigations; page globals reset with the document. Isolation is between
+worker processes, not between sequential URLs in one worker.
 
 ### Why workers, not tasks
 
@@ -232,7 +241,7 @@ V8 is `!Send`, and scrape needs isolation between URLs. Child processes give:
 - crash containment;
 - linear scaling with cores.
 
-The cost is process startup (~80 MB binary mapping + V8 init) and fresh `BrowserContext` construction per URL. Recycling at 64 pages trades that against unbounded RSS growth.
+The cost is process startup (~80 MB binary mapping + V8 init) and a fresh document per URL. Recycling at 64 pages trades that against unbounded RSS growth.
 
 ---
 

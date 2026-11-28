@@ -62,14 +62,24 @@ struct WorkerResponse {
     result: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// `navigation` for a page-level error, `protocol` for a malformed
+    /// command. Both are complete responses from a live worker; a CLI-side
+    /// transport failure has no envelope at all.
+    #[serde(skip_serializing_if = "Option::is_none", rename = "errorKind")]
+    error_kind: Option<String>,
 }
 
 impl WorkerResponse {
     fn success(result: serde_json::Value) -> Self {
-        WorkerResponse { ok: true, result: Some(result), error: None }
+        WorkerResponse { ok: true, result: Some(result), error: None, error_kind: None }
     }
-    fn error(msg: String) -> Self {
-        WorkerResponse { ok: false, result: None, error: Some(msg) }
+    fn error(msg: String, kind: &str) -> Self {
+        WorkerResponse {
+            ok: false,
+            result: None,
+            error: Some(msg),
+            error_kind: Some(kind.to_string()),
+        }
     }
 }
 
@@ -124,7 +134,7 @@ async fn main() {
         let cmd: WorkerCommand = match serde_json::from_str(trimmed) {
             Ok(c) => c,
             Err(e) => {
-                let resp = WorkerResponse::error(format!("Invalid command: {}", e));
+                let resp = WorkerResponse::error(format!("Invalid command: {}", e), "protocol");
                 let mut out = serde_json::to_string(&resp).unwrap();
                 out.push('\n');
                 let _ = stdout.write_all(out.as_bytes()).await;
@@ -155,7 +165,7 @@ async fn main() {
                             "status": status,
                         }))
                     },
-                    Err(e) => WorkerResponse::error(e.to_string()),
+                    Err(e) => WorkerResponse::error(e.to_string(), "navigation"),
                 }
             }
             WorkerCommand::Evaluate { expression } => {
