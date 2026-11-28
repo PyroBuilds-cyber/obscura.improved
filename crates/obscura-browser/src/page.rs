@@ -5152,24 +5152,36 @@ impl Page {
             obscura_js::runtime::CdpEvaluation::Complete(info) => return Ok(info),
             obscura_js::runtime::CdpEvaluation::Pending(pending) => pending,
         };
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        // Zero means unbounded, matching the synchronous evaluator. A 0 ms
+        // deadline would otherwise expire before the first event-loop turn and
+        // cut off every promise.
+        const UNBOUNDED_SLICE_MS: u64 = 24 * 60 * 60 * 1000;
+        let deadline = (timeout_ms > 0)
+            .then(|| tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms));
         let wait = async {
             loop {
                 let queued = !self.pending_frame_work.is_empty();
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let remaining = deadline
+                    .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
                 let js = self.js.as_mut().ok_or("JavaScript runtime unavailable")?;
                 let mut ready = false;
                 let progressed = js.resolve_promises_until(|js| {
                     ready = js.cdp_evaluation_ready(&pending);
                     ready || queued || js.has_pending_frame_tasks()
-                }, duration_millis_u64(remaining)).await;
+                }, remaining.map(duration_millis_u64).unwrap_or(UNBOUNDED_SLICE_MS)).await;
                 if ready { return Ok(()); }
-                if !progressed { return Err(format!("{method} promise did not settle within {timeout_ms}ms")); }
+                if deadline.is_some() && !progressed {
+                    return Err(format!("{method} promise did not settle within {timeout_ms}ms"));
+                }
                 self.advance_frames().await;
             }
         };
-        let result = tokio::time::timeout_at(deadline, wait).await
-            .unwrap_or_else(|_| Err(format!("{method} promise did not settle within {timeout_ms}ms")));
+        let result = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, wait)
+                .await
+                .unwrap_or_else(|_| Err(format!("{method} promise did not settle within {timeout_ms}ms"))),
+            None => wait.await,
+        };
         let js = self.js.as_mut().ok_or("JavaScript runtime unavailable")?;
         match result {
             Ok(()) => js.finish_cdp_evaluation(pending, return_by_value),

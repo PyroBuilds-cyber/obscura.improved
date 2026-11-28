@@ -1176,13 +1176,14 @@ fn lazy_js_enabled() -> bool {
 /// returned a Promise was serialized before it settled and printed `{}`
 /// (issue #1627). The worker path already awaits promises; this gives the
 /// one-shot fetch path the same semantics while keeping the navigation budget
-/// as the upper bound.
+/// as the upper bound. A zero budget is the evaluator's unbounded sentinel;
+/// clamping it to 1 ms would cut off promises that take longer than that.
 async fn evaluate_fetch_expression(
     page: &mut Page,
     expression: &str,
     timeout_secs: u64,
 ) -> serde_json::Value {
-    let timeout_ms = timeout_secs.saturating_mul(1000).max(1);
+    let timeout_ms = timeout_secs.saturating_mul(1000);
     match page
         .evaluate_for_cdp_with_timeout(expression, true, true, timeout_ms)
         .await
@@ -2719,8 +2720,9 @@ fn dump_assets(page: &Page) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        configure_fetch_navigation_timeout, effective_v8_flags, extract_assets,
-        extract_readable_text, fetch_original_bytes, is_quiet_command, link_kind_from_rel,
+        configure_fetch_navigation_timeout, effective_v8_flags, evaluate_fetch_expression,
+        extract_assets, extract_readable_text, fetch_original_bytes, is_quiet_command,
+        link_kind_from_rel,
         merge_proxy, merge_user_agent, normalize_v8_flags, read_urls_from_file, resolve_asset_url,
         select_log_filter, write_or_print, write_or_print_bytes, Args, Command, DumpFormat,
         WorkerRequestError, DEFAULT_V8_FLAGS,
@@ -3283,6 +3285,35 @@ mod tests {
         assert_eq!(
             configured_fetch_timeout(args),
             std::time::Duration::from_secs(50)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn fetch_eval_zero_timeout_is_unbounded() {
+        let context = std::sync::Arc::new(
+            obscura_browser::BrowserContext::with_storage_and_network(
+                "cli-eval-zero-timeout".to_string(),
+                None,
+                false,
+                None,
+                None,
+                true,
+            ),
+        );
+        let mut page = obscura_browser::Page::new("cli-eval-zero-timeout".to_string(), context);
+        page.navigate("data:text/html,<p>zero-timeout</p>")
+            .await
+            .expect("navigate test page");
+        let value = evaluate_fetch_expression(
+            &mut page,
+            "new Promise(resolve => setTimeout(() => resolve(7), 50))",
+            0,
+        )
+        .await;
+        assert_eq!(
+            value.as_f64(),
+            Some(7.0),
+            "--eval must not treat a zero timeout as a 1 ms deadline"
         );
     }
 
