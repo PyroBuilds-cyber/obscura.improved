@@ -130,6 +130,22 @@ fn send_beacon_posts_the_payload() {
 }
 
 #[test]
+fn document_dir_reflects_auto_and_direction_follows_the_cascade() {
+    let html = "<html dir=rtl><body style='margin:0'><div id=a style='direction:ltr'>hello</div><div id=b dir=auto>hello</div><div id=c dir=auto>אב</div></body></html>";
+    let value = eval_stdout(
+        html,
+        "(function(){var a=getComputedStyle(document.getElementById('a')).direction;var b=getComputedStyle(document.getElementById('b')).direction;var c=getComputedStyle(document.getElementById('c')).direction;document.dir='auto';var auto=document.dir;var autoAttr=document.documentElement.getAttribute('dir');document.dir='bogus';var invalid=document.dir;var invalidAttr=document.documentElement.getAttribute('dir');return JSON.stringify({a:a,b:b,c:c,auto:auto,autoAttr:autoAttr,invalid:invalid,invalidAttr:invalidAttr})})()",
+    );
+    assert!(value.contains("\"a\":\"ltr\""), "{value}");
+    assert!(value.contains("\"b\":\"ltr\""), "{value}");
+    assert!(value.contains("\"c\":\"rtl\""), "{value}");
+    assert!(value.contains("\"auto\":\"auto\""), "{value}");
+    assert!(value.contains("\"autoAttr\":\"auto\""), "{value}");
+    assert!(value.contains("\"invalid\":\"\""), "{value}");
+    assert!(value.contains("\"invalidAttr\":\"bogus\""), "{value}");
+}
+
+#[test]
 fn rtl_document_renders_inline_content_on_the_right() {
     let html = "<html dir=rtl><body style='margin:0'><div style='width:300px'><span id=s>hello</span></div><div dir=ltr><span id=l>hello</span></div></body></html>";
     let value = eval_stdout(

@@ -2453,9 +2453,37 @@ fn legacy_font_size_hint(value: &str) -> Option<&'static str> {
     ][((base + sign * value).clamp(1, 7) - 1) as usize])
 }
 
+/// Resolve `dir=auto` from the first strong character in the subtree, following
+/// the HTML text-directionality rule. `is_alphabetic` covers L-class scripts;
+/// the ranges below cover the R/AL-class scripts that matter for bidi text.
+/// The scan stops at the first strong character, so ordinary pages are O(1).
+fn first_strong_direction(tree: &DomTree, id: NodeId) -> Option<taffy::Direction> {
+    for descendant in tree.descendants(id) {
+        let Some(node) = tree.borrow_node(descendant) else { continue };
+        let obscura_dom::tree::NodeData::Text { contents } = &node.data else { continue };
+        for ch in contents.chars() {
+            if is_rtl_strong(ch) { return Some(taffy::Direction::Rtl); }
+            if ch.is_alphabetic() { return Some(taffy::Direction::Ltr); }
+        }
+    }
+    None
+}
+
+fn is_rtl_strong(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x1EE00..=0x1EEFF
+    )
+}
+
 /// Apply HTML presentational attributes at their cascade origin: above the UA
 /// defaults, but below every author stylesheet and style attribute.
-fn apply_presentational_hints(node: &obscura_dom::tree::Node, style: &mut crate::LayoutStyle) {
+fn apply_presentational_hints(
+    tree: &DomTree,
+    id: NodeId,
+    node: &obscura_dom::tree::Node,
+    style: &mut crate::LayoutStyle,
+) {
     if node.as_element().is_some_and(|name| {
         name.local.as_ref() == "font" && name.ns.as_ref() == "http://www.w3.org/1999/xhtml"
     }) {
@@ -2467,6 +2495,7 @@ fn apply_presentational_hints(node: &obscura_dom::tree::Node, style: &mut crate:
         style.direction = match direction.trim().to_ascii_lowercase().as_str() {
             "ltr" => Some(taffy::Direction::Ltr),
             "rtl" => Some(taffy::Direction::Rtl),
+            "auto" => first_strong_direction(tree, id).or(style.direction),
             _ => style.direction,
         };
     }
@@ -2816,7 +2845,7 @@ fn cascade_node_style(
                 style.display = crate::Display::None;
             }
         }
-        apply_presentational_hints(&node, &mut style);
+        apply_presentational_hints(tree, id, &node, &mut style);
         apply_picture_source_hints(tree, id, viewport, &mut style);
         let node_id = node.get_attribute("id");
         let classes: Vec<String> = node
@@ -4639,7 +4668,7 @@ impl NonGeometricStyleCache {
     pub fn supports(property: &str) -> bool {
         matches!(property, "display" | "float" | "clear" | "position" | "z-index"
             | "visibility" | "pointer-events" | "opacity" | "background-color"
-            | "background-origin" | "background-clip" | "color")
+            | "background-origin" | "background-clip" | "color" | "direction")
     }
 
     pub fn new(

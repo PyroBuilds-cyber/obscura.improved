@@ -2877,6 +2877,14 @@ pub(crate) fn non_geometric_computed_style(style: &crate::LayoutStyle) -> HashMa
         .to_string(),
     );
     out.insert("color", css_color(style.color.unwrap_or([0, 0, 0, 255])));
+    out.insert(
+        "direction",
+        match style.direction.unwrap_or(taffy::Direction::Ltr) {
+            taffy::Direction::Rtl => "rtl",
+            taffy::Direction::Ltr => "ltr",
+        }
+        .to_string(),
+    );
     out
 }
 

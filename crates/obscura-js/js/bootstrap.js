@@ -6641,15 +6641,18 @@ class Document extends Node {
   get dir() {
     const root = this.documentElement;
     const value = root && root.getAttribute ? root.getAttribute('dir') : null;
-    return value && /^(rtl|ltr)$/i.test(value.trim()) ? value.trim().toLowerCase() : '';
+    const normalized = value == null ? '' : value.trim().toLowerCase();
+    return normalized === 'ltr' || normalized === 'rtl' || normalized === 'auto'
+      ? normalized : '';
   }
   set dir(v) {
     const root = this.documentElement;
     if (!root) return;
-    const value = String(v).toLowerCase();
-    if (value === 'rtl' || value === 'ltr') root.setAttribute('dir', value);
-    else if (value === '') root.removeAttribute('dir');
-    else if (value === 'auto') root.setAttribute('dir', 'auto');
+    // `dir` is a reflected enumerated attribute: every assignment reaches the
+    // content attribute, and the getter maps invalid values to ''. (#1625)
+    const value = String(v);
+    if (value === '') root.removeAttribute('dir');
+    else root.setAttribute('dir', value);
   }
   get children() {
     const root = this.documentElement;
@@ -10466,8 +10469,9 @@ globalThis.getComputedStyle = (el, pseudo = '') => {
     // matches no property, so the getter returned ''.
     if (kebab === 'css-float') kebab = 'float';
     refreshRendered(kebab);
-    // The render snapshot does not serialize `direction`; derive it from the
-    // nearest dir attribute so document.dir and RTL pages agree (#1625).
+    if (snapshot.rendered && Object.prototype.hasOwnProperty.call(snapshot.rendered, kebab))
+      return snapshot.rendered[kebab];
+    // Non-render builds have no cascaded snapshot; keep an attribute fallback.
     if (kebab === 'direction') {
       let node = el;
       while (node && node.nodeType === 1) {
@@ -10477,8 +10481,6 @@ globalThis.getComputedStyle = (el, pseudo = '') => {
       }
       return 'ltr';
     }
-    if (snapshot.rendered && Object.prototype.hasOwnProperty.call(snapshot.rendered, kebab))
-      return snapshot.rendered[kebab];
     // Non-render builds and properties outside the renderer snapshot retain
     // the lightweight inline CSSOM behavior.
     const inlineVal = target.getPropertyValue ? target.getPropertyValue(rawProp) : '';
