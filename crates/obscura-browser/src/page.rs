@@ -5446,6 +5446,15 @@ impl Page {
         self.js.is_some()
     }
 
+    /// Release finished-session garbage from this page's V8 heap. Called when
+    /// a CDP connection stops, while no request is in flight, so a worker that
+    /// served a large task does not carry its heap into later sessions.
+    pub fn collect_garbage(&mut self) {
+        if let Some(js) = &mut self.js {
+            js.collect_garbage();
+        }
+    }
+
     /// Origin-scoped sessionStorage for this tab, including inactive origins.
     pub fn session_storage(&self) -> &OriginStorage {
         &self.session_storage

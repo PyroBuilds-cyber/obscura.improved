@@ -1591,6 +1591,13 @@ async fn cdp_processor(
 
     }
 
+    // A serve worker outlives its sessions, but its single V8 isolate keeps
+    // the finished session's incremental-GC garbage. Collect here, when no
+    // request is in flight, instead of carrying peak RSS into later sessions.
+    for page in &mut ctx.pages {
+        page.collect_garbage();
+    }
+
     // The connection thread merges this context's cookie delta into the
     // persistence template after the processor stops.
     let _ = &ctx;
