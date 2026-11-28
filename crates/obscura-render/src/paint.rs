@@ -1889,21 +1889,41 @@ impl PreparedRender {
         x: f32,
         y: f32,
     ) -> Option<obscura_dom::tree::NodeId> {
+        // Shadow-including ancestry: DomTree::ancestors stops at the shadow
+        // root, so a shadow descendant would look shallower than its host and
+        // lose every overlap. Continue from each root at its host instead.
+        fn flat_ancestors(tree: &DomTree, id: obscura_dom::tree::NodeId) -> Vec<obscura_dom::tree::NodeId> {
+            let mut chain = vec![id];
+            let mut current = id;
+            let mut remaining = tree.len();
+            while remaining > 0 {
+                let Some(parent) = tree.with_node(current, |node| node.parent).flatten() else {
+                    break;
+                };
+                chain.push(parent);
+                remaining -= 1;
+                if let Some(root) = tree.shadow_root_info(parent) {
+                    chain.push(root.host);
+                    remaining -= 1;
+                    current = root.host;
+                } else {
+                    current = parent;
+                }
+            }
+            chain
+        }
+
         fn stacking_path(
             tree: &DomTree,
             laid: &crate::DomLayout,
-            id: obscura_dom::tree::NodeId,
+            ancestors: &[obscura_dom::tree::NodeId],
         ) -> Vec<i32> {
-            // Stacking contexts are inherited through the DOM ancestor chain.
-            // The rendered-parent helper deliberately skips some framework
-            // wrapper boxes; using it here can detach a control from a fixed
-            // ancestor's context and make the ancestor win its own hit test.
-            let mut ancestors = tree.ancestors(id);
-            ancestors.insert(0, id);
-            ancestors.reverse();
+            // Stacking contexts follow the rendered (flat) ancestor chain so a
+            // shadow descendant stays in its host's stacking context.
             ancestors
-                .into_iter()
-                .filter_map(|node| stacking_z_index(tree, laid, node))
+                .iter()
+                .rev()
+                .filter_map(|node| stacking_z_index(tree, laid, *node))
                 .collect()
         }
 
@@ -1981,9 +2001,10 @@ impl PreparedRender {
             {
                 continue;
             }
-            let path = stacking_path(tree, &self.layout, id);
+            let ancestors = flat_ancestors(tree, id);
+            let path = stacking_path(tree, &self.layout, &ancestors);
             let positioned = style.position.is_some() || style.position_fixed || style.position_sticky;
-            let depth = tree.ancestors(id).len();
+            let depth = ancestors.len();
             let replace = best
                 .as_ref()
                 .is_none_or(|(best_path, best_positioned, best_depth, best_order, best_id)| {
@@ -1991,10 +2012,10 @@ impl PreparedRender {
                     if stacking != std::cmp::Ordering::Equal {
                         return stacking.is_gt();
                     }
-                    if tree.ancestors(id).contains(best_id) {
+                    if ancestors.contains(best_id) {
                         return true;
                     }
-                    if tree.ancestors(*best_id).contains(&id) {
+                    if flat_ancestors(tree, *best_id).contains(&id) {
                         return false;
                     }
                     positioned
@@ -12714,6 +12735,33 @@ mod tests {
                     "{placement}, point ({x}, {y})");
             }
         }
+    }
+
+    #[test]
+    fn hit_test_descends_into_an_open_shadow_root() {
+        let tree = parse_html(
+            r#"<x-panel id="host"></x-panel><div id="source">
+                <button id="apply" style="display:block;width:120px;height:40px">Apply</button>
+            </div>"#,
+        );
+        let host = tree.get_element_by_id("host").unwrap();
+        let source = tree.get_element_by_id("source").unwrap();
+        let button = tree.get_element_by_id("apply").unwrap();
+        let root = tree.attach_shadow_root(host, ShadowRootMode::Open).unwrap();
+        for child in tree.children(source) {
+            tree.append_child(root, child);
+        }
+        tree.remove(source);
+
+        let mut cache = RenderResourceCache::default();
+        let prepared = prepare_dom(&tree, (800.0, 600.0), None, &mut cache).unwrap();
+        let scroll = prepared.resolve_scroll_state(&tree, (0.0, 0.0), &HashMap::new());
+        let rect = prepared.layout.rects[&button];
+        assert_eq!(
+            prepared.hit_test(&tree, &scroll, rect.x + rect.width / 2.0, rect.y + rect.height / 2.0),
+            Some(button),
+            "a shadow descendant must outrank its host at the same point"
+        );
     }
 
     #[test]

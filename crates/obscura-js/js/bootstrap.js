@@ -2146,6 +2146,21 @@ function _domEventInvokeHandlers(target, event, capture, phase) {
   }
 }
 
+// A listener above a shadow boundary sees the host as the event target.
+// Walk the shadow-including ancestors until one belongs to the listener's
+// tree, then retarget for that invocation (DOM retargeting).
+function _retargetEventTarget(target, currentTarget) {
+  let node = target;
+  for (let depth = 0; node && depth < 64; depth++) {
+    const root = node.getRootNode ? node.getRootNode() : null;
+    if (!(root instanceof ShadowRoot)) return node;
+    if (typeof Node !== 'undefined' && currentTarget instanceof Node
+        && root.contains(currentTarget)) return node;
+    node = root.host;
+  }
+  return node;
+}
+
 // DOM events have one propagation path. The old Element implementation
 // recursively called parent.dispatchEvent(), which discarded capture options
 // and left eventPhase at NONE. Delegated framework handlers depend on capture
@@ -2169,14 +2184,22 @@ function _domEventDispatch(target, event, authorDispatch = false) {
   event.target = target;
   const path = [];
   let ancestor = target.parentNode || null;
+  let inShadowTree = target instanceof ShadowRoot;
   while (ancestor) {
     path.push(ancestor);
-    ancestor = ancestor.parentNode || null;
+    if (ancestor instanceof ShadowRoot) {
+      inShadowTree = true;
+      // Composed events cross the shadow boundary and continue at the host;
+      // non-composed events stop at the root, as the DOM spec says.
+      if (!event.composed) break;
+      ancestor = ancestor.host;
+    } else {
+      ancestor = ancestor.parentNode || null;
+    }
   }
-  // The parentNode-based path never crosses a shadow boundary, so the tree
-  // root (last path entry, or the target itself) tells which tree every node
-  // on the path belongs to.
-  event._inShadowTree = (path.length ? path[path.length - 1] : target) instanceof ShadowRoot;
+  // The target (not the retargeted host) decides whether window's current
+  // event is updated for the whole dispatch.
+  event._inShadowTree = inShadowTree;
   // Detached nodes have no event parent. Connected paths reach Window through
   // Document, except for load, whose Document parent is null by specification.
   const reachesDocument = target === document || path[path.length - 1] === document;
@@ -2184,22 +2207,35 @@ function _domEventDispatch(target, event, authorDispatch = false) {
     path.push(globalThis);
   }
 
+  // composedPath() exposes the full shadow-including path while dispatching,
+  // including internals of open and closed roots, as Chrome does.
+  const dispatchTarget = target;
+  event._composedPath = [target, ...path];
+  function invoke(node, capture, phase) {
+    // Retarget only when the target lives in a shadow tree; ordinary DOM
+    // dispatch keeps the target unchanged and avoids an extra native walk.
+    event.target = event._inShadowTree
+      ? _retargetEventTarget(dispatchTarget, node)
+      : dispatchTarget;
+    _domEventInvoke(node, event, capture, phase);
+  }
+
   try {
     for (let index = path.length - 1; index >= 0; index--) {
-      _domEventInvoke(path[index], event, true, 1);
+      invoke(path[index], true, 1);
       if (event._propagationStopped) break;
     }
 
     if (!event._propagationStopped) {
-      _domEventInvoke(target, event, true, 2);
+      invoke(target, true, 2);
       if (!event._immediatePropagationStopped) {
-        _domEventInvoke(target, event, false, 2);
+        invoke(target, false, 2);
       }
     }
 
     if (event.bubbles && !event._propagationStopped) {
       for (const currentTarget of path) {
-        _domEventInvoke(currentTarget, event, false, 3);
+        invoke(currentTarget, false, 3);
         if (event._propagationStopped) break;
       }
     }
@@ -2215,6 +2251,8 @@ function _domEventDispatch(target, event, authorDispatch = false) {
     event.currentTarget = null;
     event.eventPhase = 0;
     event._dispatching = false;
+    event.target = dispatchTarget;
+    event._composedPath = null;
   }
 }
 
@@ -12408,6 +12446,7 @@ globalThis.Event = class Event {
     this.type=type;this.bubbles=!!bubbles;this.cancelable=!!cancelable;this.defaultPrevented=false;this._propagationStopped=false;this._immediatePropagationStopped=false;
   }
   composedPath() {
+    if (this._composedPath) return this._composedPath.slice();
     if (!this.target) return [];
     const path = [];
     let n = this.target;
@@ -20141,16 +20180,110 @@ if (typeof Element !== 'undefined' && !Element.prototype.toggleAttribute) {
   };
 }
 
+// Shadow-aware hit testing. The retained-layout op returns the deepest
+// flat-tree element at a point. CSSOM elementFromPoint retargets that hit to
+// the host at each shadow boundary; input dispatch keeps the inner element.
+function _hitElementRoot(node) {
+  return node && typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+}
+// Return `node` adjusted to `boundary` (a Document or ShadowRoot), or null when
+// `node` is outside that tree. Chrome reports the host from
+// Document.elementFromPoint and the outermost host from a ShadowRoot.
+function _retargetHitToRoot(node, boundary) {
+  let current = node;
+  for (let depth = 0; current && depth < 64; depth++) {
+    const root = _hitElementRoot(current);
+    if (root === boundary) return current;
+    if (!(root instanceof ShadowRoot)) return null;
+    current = root.host;
+  }
+  return null;
+}
+// Undefined means this build has no retained-layout op (use the synthetic
+// fallback); null means the renderer ran and no descendant box was hit.
+function _nativeHitElement(x, y) {
+  if (typeof __obscuraCore.ops.op_layout_hit_test !== 'function') return undefined;
+  const hitNid = __obscuraCore.ops.op_layout_hit_test(x, y, _realmFrameId);
+  return hitNid >= 0 ? _wrapEl(hitNid) : null;
+}
+// Synthetic fallback for builds without retained layout. querySelectorAll stays
+// inside one tree, so open shadow hosts are descended explicitly.
+function _syntheticHitElement(root, x, y) {
+  const rootElement = root instanceof ShadowRoot ? null : root.documentElement;
+  const bodyElement = root instanceof ShadowRoot ? null : root.body;
+  var all = root.querySelectorAll('*');
+  var best = null;
+  for (var i = 0; i < all.length; i++) {
+    var el = all[i];
+    if (!el || !el.getBoundingClientRect) continue;
+    // documentElement / body span the viewport; skip them so we pick a
+    // real descendant instead of falling back to <html>/<body>.
+    if (el === rootElement || el === bodyElement) continue;
+    var r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    // The renderer resolves this inherited property and carries it with the
+    // existing geometry read, avoiding another native call per candidate.
+    if (r.__obscuraPointerEventsNone ||
+        (!('__obscuraPointerEventsNone' in r) && el.style?.pointerEvents === 'none')) continue;
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+      // A descendant's layout rect can extend beyond an overflow clip. It
+      // must not win hit testing where its scrolling ancestor hides it;
+      // otherwise a wheel well outside a small pane scrolls that pane
+      // instead of the page behind it.
+      var visible = true;
+      var ancestor = el.parentElement;
+      while (ancestor && ancestor !== rootElement && ancestor !== bodyElement) {
+        var style = null;
+        try { style = getComputedStyle(ancestor); } catch (_e) {}
+        var ox = style ? (style.overflowX || style.overflow || '') : '';
+        var oy = style ? (style.overflowY || style.overflow || '') : '';
+        var clipsX = ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip';
+        var clipsY = oy === 'auto' || oy === 'scroll' || oy === 'hidden' || oy === 'clip';
+        if (clipsX || clipsY) {
+          var ar = ancestor.getBoundingClientRect();
+          // Overflow clips at the padding box, inside the border. Renderer
+          // client metrics expose that box's size; computed border widths
+          // locate it within the border-box rect.
+          var borderLeft = parseFloat(style && style.borderLeftWidth) || 0;
+          var borderTop = parseFloat(style && style.borderTopWidth) || 0;
+          var clipLeft = ar.left + borderLeft;
+          var clipTop = ar.top + borderTop;
+          var clipRight = clipLeft + ancestor.clientWidth;
+          var clipBottom = clipTop + ancestor.clientHeight;
+          if ((clipsX && (x < clipLeft || x > clipRight)) ||
+              (clipsY && (y < clipTop || y > clipBottom))) {
+            visible = false;
+            break;
+          }
+        }
+        ancestor = ancestor.parentElement;
+      }
+      if (!visible) continue;
+      if (!best || best.contains(el)) {
+        best = el;
+      } else if (!el.contains(best)) {
+        // Positioned boxes paint above in-flow siblings at the auto layer.
+        // ponytail: z-index stacking needs renderer display-list hit testing
+        // when overlapping positioned layers become a measured blocker.
+        var elPositioned = getComputedStyle(el).position !== 'static';
+        var bestPositioned = getComputedStyle(best).position !== 'static';
+        if (elPositioned || !bestPositioned) best = el;
+      }
+    }
+  }
+  if (best) {
+    const shadow = best.shadowRoot;
+    if (shadow && typeof shadow.elementFromPoint === 'function') {
+      const inner = _syntheticHitElement(shadow, x, y);
+      if (inner) best = inner;
+    }
+  }
+  return best;
+}
+
 // Document.elementFromPoint / elementsFromPoint. Render builds use the retained
-// layout tree; no-render builds keep the synthetic-geometry fallback below.
+// layout tree; no-render builds keep the synthetic-geometry fallback above.
 if (typeof Document !== 'undefined' && !Document.prototype.elementFromPoint) {
-  // Real hit testing against the synthetic bboxes from getBoundingClientRect.
-  // Flat iteration over every element, NOT a tree walk: our synthetic rects
-  // don't form a proper containment hierarchy (a child's rect can lie far
-  // outside its parent's), so a tree walk that only descends into ancestors
-  // containing (x,y) would never reach a deep <input> inside <label><p>.
-  // querySelectorAll returns tree order, which also makes descendants and
-  // later siblings replace the matching boxes behind them.
   Document.prototype.elementFromPoint = function(x, y) {
     const method = _documentRealmMember(this, 'elementFromPoint');
     if (method) return Reflect.apply(method, this, [x, y]);
@@ -20160,78 +20293,16 @@ if (typeof Document !== 'undefined' && !Document.prototype.elementFromPoint) {
     var w = (typeof window !== 'undefined' && window.innerWidth) || 1280;
     var h = (typeof window !== 'undefined' && window.innerHeight) || 720;
     if (x < 0 || y < 0 || x > w || y > h) return null;
-    if (typeof __obscuraCore.ops.op_layout_hit_test === 'function') {
-      var hitNid = __obscuraCore.ops.op_layout_hit_test(x, y, _realmFrameId);
-      if (hitNid >= 0) {
-        var hit = _wrapEl(hitNid);
-        return hit === this.documentElement && this.body ? this.body : hit;
-      }
-      // The root canvas still belongs to the document when no descendant box
-      // is hit. Preserve the long-standing in-viewport fallback used by pages
-      // before renderer-backed hit testing was available.
-      return this.body || this.documentElement || null;
+    var hit = _nativeHitElement(x, y);
+    if (hit === undefined) hit = _syntheticHitElement(this, x, y);
+    if (hit) {
+      var outer = _retargetHitToRoot(hit, this);
+      if (outer) return outer === this.documentElement && this.body ? this.body : outer;
     }
-    var all = this.querySelectorAll('*');
-    var best = null;
-    for (var i = 0; i < all.length; i++) {
-      var el = all[i];
-      if (!el || !el.getBoundingClientRect) continue;
-      // documentElement / body span the viewport; skip them so we pick a
-      // real descendant instead of falling back to <html>/<body>.
-      if (el === this.documentElement || el === this.body) continue;
-      var r = el.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) continue;
-      // The renderer resolves this inherited property and carries it with the
-      // existing geometry read, avoiding another native call per candidate.
-      if (r.__obscuraPointerEventsNone ||
-          (!('__obscuraPointerEventsNone' in r) && el.style?.pointerEvents === 'none')) continue;
-      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-        // A descendant's layout rect can extend beyond an overflow clip. It
-        // must not win hit testing where its scrolling ancestor hides it;
-        // otherwise a wheel well outside a small pane scrolls that pane
-        // instead of the page behind it.
-        var visible = true;
-        var ancestor = el.parentElement;
-        while (ancestor && ancestor !== this.documentElement && ancestor !== this.body) {
-          var style = null;
-          try { style = getComputedStyle(ancestor); } catch (_e) {}
-          var ox = style ? (style.overflowX || style.overflow || '') : '';
-          var oy = style ? (style.overflowY || style.overflow || '') : '';
-          var clipsX = ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip';
-          var clipsY = oy === 'auto' || oy === 'scroll' || oy === 'hidden' || oy === 'clip';
-          if (clipsX || clipsY) {
-            var ar = ancestor.getBoundingClientRect();
-            // Overflow clips at the padding box, inside the border. Renderer
-            // client metrics expose that box's size; computed border widths
-            // locate it within the border-box rect.
-            var borderLeft = parseFloat(style && style.borderLeftWidth) || 0;
-            var borderTop = parseFloat(style && style.borderTopWidth) || 0;
-            var clipLeft = ar.left + borderLeft;
-            var clipTop = ar.top + borderTop;
-            var clipRight = clipLeft + ancestor.clientWidth;
-            var clipBottom = clipTop + ancestor.clientHeight;
-            if ((clipsX && (x < clipLeft || x > clipRight)) ||
-                (clipsY && (y < clipTop || y > clipBottom))) {
-              visible = false;
-              break;
-            }
-          }
-          ancestor = ancestor.parentElement;
-        }
-        if (!visible) continue;
-        if (!best || best.contains(el)) {
-          best = el;
-        } else if (!el.contains(best)) {
-          // Positioned boxes paint above in-flow siblings at the auto layer.
-          // ponytail: z-index stacking needs renderer display-list hit testing
-          // when overlapping positioned layers become a measured blocker.
-          var elPositioned = getComputedStyle(el).position !== 'static';
-          var bestPositioned = getComputedStyle(best).position !== 'static';
-          if (elPositioned || !bestPositioned) best = el;
-        }
-      }
-    }
-    return best || this.body || this.documentElement || null;
+    // The root canvas still belongs to the document when no descendant box
+    // is hit. Preserve the long-standing in-viewport fallback used by pages
+    // before renderer-backed hit testing was available.
+    return this.body || this.documentElement || null;
   };
   Document.prototype.elementsFromPoint = function(x, y) {
     var el = this.elementFromPoint(x, y);
@@ -20240,12 +20311,35 @@ if (typeof Document !== 'undefined' && !Document.prototype.elementFromPoint) {
 }
 if (typeof ShadowRoot !== 'undefined' && !ShadowRoot.prototype.elementFromPoint) {
   ShadowRoot.prototype.elementFromPoint = function(x, y) {
-    return Document.prototype.elementFromPoint.call(globalThis.document || this, x, y);
+    if (!(this instanceof ShadowRoot)) throw new TypeError('Illegal invocation');
+    if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) {
+      return null;
+    }
+    let hit = _nativeHitElement(x, y);
+    if (hit === undefined) hit = _syntheticHitElement(this, x, y);
+    return hit ? _retargetHitToRoot(hit, this) : null;
   };
   ShadowRoot.prototype.elementsFromPoint = function(x, y) {
-    return Document.prototype.elementsFromPoint.call(globalThis.document || this, x, y);
+    const el = this.elementFromPoint(x, y);
+    return el ? [el] : [];
   };
 }
+// Input dispatch needs the deepest element, not the retargeted host: a press
+// on a control inside a web component must reach that control. Author code may
+// replace document.elementFromPoint (existing input tests do), so start there
+// and only descend the host's open shadow tree.
+globalThis.__obscura_hitTarget = function(x, y) {
+  let target = null;
+  try { target = globalThis.document ? globalThis.document.elementFromPoint(x, y) : null; } catch (_e) {}
+  for (let depth = 0; target && depth < 32; depth++) {
+    const shadow = target.shadowRoot;
+    if (!shadow || typeof shadow.elementFromPoint !== 'function') break;
+    const inner = shadow.elementFromPoint(x, y);
+    if (!inner || inner === target) break;
+    target = inner;
+  }
+  return target || null;
+};
 
 // Ops are bound after snapshot restoration, so probe the renderer at realm
 // initialization, not while building the snapshot with an empty op table.
