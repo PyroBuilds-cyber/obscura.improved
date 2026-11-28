@@ -244,6 +244,18 @@ impl Node {
             _ => None,
         }
     }
+
+    /// Attributes that expose an element through Window named access: its
+    /// `id`, plus the `name` of the legacy HTML elements that participate.
+    /// Empty values never create a named property.
+    pub fn named_access_attributes(&self) -> [Option<&str>; 2] {
+        let Some(tag) = self.as_element() else { return [None, None] };
+        let name = (tag.ns.as_ref() == "http://www.w3.org/1999/xhtml"
+            && matches!(tag.local.as_ref(), "embed" | "form" | "iframe" | "img" | "object"))
+            .then(|| self.get_attribute_ns("", "name")).flatten();
+        [self.get_attribute_ns("", "id"), name]
+            .map(|value| value.filter(|value| !value.is_empty()))
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -276,6 +288,18 @@ pub struct DomTree {
     // Only the last parser parent/child pair is cached; external tree changes
     // invalidate it rather than maintaining depths across DOM reparenting.
     pub(crate) parser_depth_cache: Cell<Option<(NodeId, usize, NodeId, usize)>>,
+    // Window named access is read per property access, so it keeps a
+    // document-wide index instead of walking the tree every time. Structural
+    // and attribute mutations bump the generation; the next read rebuilds.
+    named_access_cache: RefCell<NamedAccessCache>,
+    named_access_generation: Cell<u64>,
+}
+
+#[derive(Default)]
+struct NamedAccessCache {
+    generation: u64,
+    by_name: HashMap<String, Vec<(u32, bool)>>,
+    names: Vec<String>,
 }
 
 /// Host-fetched author CSS kept outside the page-visible DOM.
@@ -351,6 +375,8 @@ impl DomTree {
             form_controls_cache: RefCell::new(HashMap::new()),
             form_cache_generation: Arc::new(AtomicU64::new(0)),
             form_cache_observers: RefCell::new(Vec::new()),
+            named_access_cache: RefCell::new(NamedAccessCache::default()),
+            named_access_generation: Cell::new(1),
             inner: RefCell::new(DomTreeInner {
                 nodes: vec![Some(doc_node)],
                 free_list: Vec::new(),
@@ -1005,6 +1031,11 @@ impl DomTree {
         let ownership_changed = form_cache_active
             && inner.nodes.get(id.index()).and_then(Option::as_ref).map(FormOwnershipKey::of) != old_key;
         drop(inner);
+        // A `with_node_mut` callback may rewrite `id` or `name`, and there is
+        // no way to tell without observing the result. Invalidate on every
+        // successful mutation; the rebuild only runs when a named property is
+        // read again.
+        if result.is_some() { self.invalidate_named_access_cache(); }
         if ownership_changed { self.invalidate_form_caches(); }
         result
     }
@@ -1094,6 +1125,7 @@ impl DomTree {
         if parent_connected && !child_connected {
             Self::set_subtree_connected(&mut inner, child_id, true);
         }
+        self.invalidate_named_access_cache();
     }
 
     pub fn insert_before(&self, existing_id: NodeId, new_sibling_id: NodeId) {
@@ -1179,6 +1211,7 @@ impl DomTree {
         if parent_connected && !child_connected {
             Self::set_subtree_connected(&mut inner, new_sibling_id, true);
         }
+        self.invalidate_named_access_cache();
     }
 
     pub fn detach(&self, node_id: NodeId) {
@@ -1200,6 +1233,7 @@ impl DomTree {
             Some(node) => (node.parent, node.prev_sibling, node.next_sibling),
             None => return,
         };
+        if parent_id.is_some() { self.invalidate_named_access_cache(); }
         Self::invalidate_cssom_source(&mut inner, node_id);
         if parent_id.is_some() && !inner.parser_form_owners.is_empty() {
             let inner = &mut *inner;
@@ -2086,6 +2120,88 @@ impl DomTree {
             self.with_node(*node_id, |node| node.get_attribute("id") == Some(id))
                 .unwrap_or(false)
         })
+    }
+
+    /// Window named access for one name: every element in the document whose
+    /// id matches, plus the legacy elements exposed by their `name` attribute,
+    /// in tree order. The bool marks an iframe exposed by its `name`, which the
+    /// bootstrap resolves to the nested browsing context before an element.
+    ///
+    /// The document-wide index is rebuilt only after a mutation, so repeated
+    /// reads are O(matches) instead of O(document).
+    pub fn window_named_candidates(&self, name: &str) -> Vec<(u32, bool)> {
+        self.ensure_named_access_cache();
+        self.named_access_cache
+            .borrow()
+            .by_name
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Distinct Window named-access names in `root`'s subtree, in tree order.
+    /// The document reads the cached index; any other root is scanned, since
+    /// callers pass the small subtree they just inserted.
+    pub fn window_named_names(&self, root: NodeId) -> Vec<String> {
+        if root == self.inner.borrow().document {
+            self.ensure_named_access_cache();
+            return self.named_access_cache.borrow().names.clone();
+        }
+        let mut names = Vec::new();
+        let mut seen = HashSet::new();
+        for node_id in std::iter::once(root).chain(self.descendants_iter(root)) {
+            self.with_node(node_id, |node| {
+                for name in node.named_access_attributes().into_iter().flatten() {
+                    if seen.insert(name.to_string()) { names.push(name.to_string()); }
+                }
+            });
+        }
+        names
+    }
+
+    fn ensure_named_access_cache(&self) {
+        let generation = self.named_access_generation.get();
+        if self.named_access_cache.borrow().generation == generation {
+            return;
+        }
+        self.rebuild_named_access_cache(generation);
+    }
+
+    fn rebuild_named_access_cache(&self, generation: u64) {
+        let mut by_name: HashMap<String, Vec<(u32, bool)>> = HashMap::new();
+        let mut names = Vec::new();
+        let mut seen = HashSet::new();
+        for node_id in self.descendants_iter(self.document()) {
+            self.with_node(node_id, |node| {
+                let attributes = node.named_access_attributes();
+                let named_frame = attributes[1];
+                let mut added: [Option<&str>; 2] = [None, None];
+                for (index, value) in attributes.into_iter().enumerate() {
+                    let Some(value) = value else { continue };
+                    // id and name can be the same string; the element is still a
+                    // single candidate, and the name attribute still marks an
+                    // iframe as a named frame for that string.
+                    if added.iter().flatten().any(|existing| *existing == value) {
+                        continue;
+                    }
+                    added[index] = Some(value);
+                    if seen.insert(value.to_string()) { names.push(value.to_string()); }
+                    let is_named_frame = named_frame == Some(value)
+                        && node.as_element().is_some_and(|tag| tag.local.as_ref() == "iframe");
+                    by_name
+                        .entry(value.to_string())
+                        .or_default()
+                        .push((node_id.index() as u32, is_named_frame));
+                }
+            });
+        }
+        *self.named_access_cache.borrow_mut() = NamedAccessCache { generation, by_name, names };
+    }
+
+    fn invalidate_named_access_cache(&self) {
+        // Generation 0 is the empty cache's sentinel, so never wrap onto it.
+        let next = self.named_access_generation.get().wrapping_add(1);
+        self.named_access_generation.set(if next == 0 { 1 } else { next });
     }
 
     pub fn text_content(&self, node_id: NodeId) -> String {

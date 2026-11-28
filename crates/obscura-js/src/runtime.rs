@@ -11189,6 +11189,40 @@ mod tests {
         assert_eq!(result, serde_json::json!([true,true,false,false,0]));
     }
 
+    #[test]
+    fn window_named_access_reflects_renames_and_tree_mutations_after_caching() {
+        let mut rt = setup_runtime(
+            r#"<html><body><div id="first"></div><b id="dup"></b><i id="dup"></i></body></html>"#,
+        );
+        let result = rt.evaluate(r#"
+            const first = document.getElementById('first');
+            const readBefore = window.first === first;
+            first.id = 'renamed';
+            const afterRename = [window.renamed === first, window.first === undefined,
+                                 'first' in window];
+            const dupBefore = window.dup.length;
+            const extra = document.createElement('u');
+            extra.id = 'dup';
+            document.body.appendChild(extra);
+            const dupAfterInsert = window.dup.length;
+            extra.remove();
+            const dupAfterRemove = window.dup.length;
+            const section = document.createElement('section');
+            section.innerHTML = '<span id="nested"></span><img name="nestedImage">';
+            document.body.appendChild(section);
+            const nested = [window.nested === section.firstElementChild,
+                            window.nestedImage === section.lastElementChild];
+            section.remove();
+            const removed = [window.nested === undefined, window.nestedImage === undefined];
+            return [readBefore, ...afterRename, dupBefore, dupAfterInsert, dupAfterRemove,
+                    ...nested, ...removed];
+        "#).unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!([true, true, true, false, 2, 3, 2, true, true, true, true])
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn inserting_a_frame_before_itself_retires_its_old_document_without_reordering() {
         let mut rt = setup_runtime("<html><body><b id='before'></b><iframe id='frame'></iframe><b id='after'></b></body></html>");
