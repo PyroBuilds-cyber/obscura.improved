@@ -9447,9 +9447,23 @@ if (typeof Request === 'undefined') {
       else if (typeof URL === 'function' && input instanceof URL) { this.url = input.href; }
       else { this.url = input?.url || input?.href || String(input); }
       this.method = (init.method || 'GET').toUpperCase();
+      // Serialize the body now, not in text(): a Request with a FormData body
+      // used to expose the literal "[object Object]" and no boundary header
+      // (#1555). _serializeBody also synthesizes the implicit Content-Type.
+      const bodyHeaders = Object.create(null);
+      const bodyBytes = init.body === undefined || init.body === null
+        ? null
+        : _serializeBody(init.body, bodyHeaders, true);
+      if (bodyBytes && typeof init.body === 'string'
+          && !Object.keys(bodyHeaders).some(k => k.toLowerCase() === 'content-type')) {
+        bodyHeaders['Content-Type'] = 'text/plain;charset=UTF-8';
+      }
       this.headers = new Headers(_filterRequestHeaders(init.headers));
+      for (const name of Object.keys(bodyHeaders)) {
+        if (!this.headers.has(name)) this.headers.set(name, bodyHeaders[name]);
+      }
       _requestHeaderGuards.add(this.headers);
-      this.body = init.body || null;
+      this.body = bodyBytes;
       this.mode = init.mode || 'cors';
       this.credentials = init.credentials !== undefined
         ? String(init.credentials)
@@ -9479,9 +9493,12 @@ if (typeof Request === 'undefined') {
         cache: this.cache,
       });
     }
-    async text() { return this.body ? String(this.body) : ''; }
+    async text() { return this.body ? new TextDecoder().decode(this.body) : ''; }
     async json() { return JSON.parse(await this.text()); }
-    async arrayBuffer() { return new TextEncoder().encode(await this.text()).buffer; }
+    async arrayBuffer() {
+      if (!this.body) return new ArrayBuffer(0);
+      return this.body.buffer.slice(this.body.byteOffset, this.body.byteOffset + this.body.byteLength);
+    }
     async blob() {
       const ct = this.headers && this.headers.get ? (this.headers.get('content-type') || '') : '';
       return new Blob(this.body != null ? [this.body] : [], { type: ct });
