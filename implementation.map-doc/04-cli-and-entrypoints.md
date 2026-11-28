@@ -230,7 +230,9 @@ obscura scrape [OPTIONS] <URLS>...
 
 A worker keeps one context/page for its lifetime. Same-origin cookies and localStorage
 persist across navigations; page globals reset with the document. Isolation is between
-worker processes, not between sequential URLs in one worker.
+worker processes, not between sequential URLs in one worker. Each scrape worker also
+owns a Windows kill-on-close job object, so dropping the pool terminates the worker and
+its descendants; assignment failure logs a warning and falls back to `kill_on_drop`.
 
 ### Why workers, not tasks
 

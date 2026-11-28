@@ -92,6 +92,36 @@ worker navigation **12/12**, worker readiness **4/4**. Release-binary branch smo
 These are correctness checks, not latency benchmarks. The branch smoke ran on a local
 fixture with the release binary; no throughput percentage is claimed.
 
+### Scrape worker job containment
+
+**Change:** each `ScrapeWorker` owns a Windows job object configured with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and assigned to the worker PID after spawn. Dropping
+the worker closes the job, so the direct child and its descendants are terminated even if
+the pool is dropped or panics. Unix keeps the existing `kill_on_drop` behavior. Job
+creation or assignment failure logs a warning and falls back to `kill_on_drop`; it is not
+treated as protected.
+
+**Evidence:**
+
+| Gate | Result |
+|---|---:|
+| Job object creation, unit test | 1/1 |
+| Assigned live child is reaped after job close, unit test | 1/1 |
+| Guarded local scrape, two fixture URLs | 2/2 results, 0 task errors |
+| Verbose guarded scrape, assignment warning check | exit 0, no warning |
+| Release build with render | success, 4m13s |
+
+Command for the focused tests:
+
+```text
+cargo test --release -p obscura-cli --bin obscura --features render job::tests
+```
+
+This is a containment correctness gate, not a performance benchmark. The kill-on-close
+test verifies that a live assigned child is reaped after the job handle closes; it does
+not separately count grandchildren in a live process tree, and serve children are not
+covered by this change yet.
+
 ## Meta-refresh gate
 
 **Change:** a document with `<meta http-equiv="refresh">` is kept on the eager path, even

@@ -3,6 +3,7 @@ mod batch;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod job;
 mod pool;
 
 use clap::{Parser, Subcommand};
@@ -2091,6 +2092,7 @@ impl WorkerRequestError {
 
 struct ScrapeWorker {
     child: Child,
+    _job: Option<job::ProcessJob>,
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     served: usize,
@@ -2176,6 +2178,7 @@ fn spawn_scrape_worker(
         .env("OBSCURA_USER_AGENT", user_agent.unwrap_or(""))
         .spawn()
         .map_err(|error| format!("Failed to spawn worker: {error}"))?;
+    let job = job::ProcessJob::for_child(&child);
     let stdin = child
         .stdin
         .take()
@@ -2186,6 +2189,7 @@ fn spawn_scrape_worker(
         .ok_or_else(|| "Failed to open worker stdout".to_string())?;
     Ok(ScrapeWorker {
         child,
+        _job: job,
         stdin,
         reader: BufReader::new(stdout),
         served: 0,
