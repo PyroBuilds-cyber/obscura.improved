@@ -183,6 +183,45 @@ async fn late_import_records_root_and_redirected_descendant() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn gzip_module_response_executes_and_reports_its_decompressed_body() {
+    const SOURCE: &str = "globalThis.gzipModuleRan=true;";
+    const GZIP: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 75, 207, 201, 79, 74, 204, 9, 201, 200, 44, 214, 75,
+        175, 202, 44, 240, 205, 79, 41, 205, 73, 13, 74, 204, 179, 45, 41, 42, 77, 181, 6, 0, 186,
+        15, 39, 174, 30, 0, 0, 0,
+    ];
+    let base = serve(vec![
+        ("/", 200, "", b"<script type='module' src='/gzip.js'></script>"),
+        ("/gzip.js", 200, "Content-Encoding: gzip\r\n", GZIP),
+    ])
+    .await;
+    let mut ctx = navigate(&base, false).await;
+    let result = cdp(&mut ctx, "Runtime.evaluate", json!({
+        "expression": "globalThis.gzipModuleRan", "returnByValue": true,
+    }))
+    .await;
+    assert_eq!(result["result"]["value"], true, "gzip module must execute");
+    let request_id = ctx.pending_events
+        .iter()
+        .find(|event| {
+            event.method == "Network.responseReceived"
+                && event.params["response"]["url"] == format!("{base}/gzip.js")
+        })
+        .map(|event| event.params["requestId"].as_str().unwrap().to_string())
+        .expect("module response event");
+    let body_size = ctx.pending_events
+        .iter()
+        .find(|event| {
+            event.method == "Network.loadingFinished" && event.params["requestId"] == request_id
+        })
+        .map(|event| event.params["encodedDataLength"].as_u64().unwrap() as usize)
+        .expect("module loadingFinished event");
+    assert_eq!(body_size, SOURCE.len(), "decoded size, not zero or compressed size");
+    let stored = cdp(&mut ctx, "Network.getResponseBody", json!({"requestId": request_id})).await;
+    assert_eq!(stored, json!({"body": SOURCE, "base64Encoded": false}));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn module_responses_survive_http_and_evaluation_errors() {
     const THROWS: &str = "throw new Error('module evaluation failed');";
     let base = serve(vec![
