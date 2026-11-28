@@ -81,12 +81,24 @@ A timeout terminates it and fails the URL without retry. The 64-page recycle cou
 counts page-level errors as well as successes.
 
 **Evidence:** CLI unit suite **61/61** (including the release-vs-retry classification),
-worker navigation **12/12**, worker readiness **4/4**. Release-binary branch smoke:
+worker navigation **12/12**, worker readiness **4/4**. The retry path now has an
+automated regression test rather than only a smoke run: `tests/scrape_retry.rs`
+uses the `test-fault-injection` feature to make the first worker exit during its
+first navigation, then asserts the CLI starts a fresh worker, returns the page,
+and reports no error (**1/1**). Command:
+
+```bash
+cargo test --release -p obscura-cli --test scrape_retry \
+  --features render,test-fault-injection
+```
+
+Release-binary branch smoke:
 
 | Case | Observation |
 |---|---|
 | navigation error then valid page | one worker PID for both; first result error, second `OK` in 1.501 s |
 | live worker killed mid-navigation | replacement worker; `Slow OK` in 2.208 s, no error in result |
+| first worker exits on navigation (regression test) | fresh worker serves the page; `RetrySuccess`, no error; **1/1** passed |
 | 2 s navigation timeout | exactly one HTTP request; `timeout` result in 2.006 s; no retry |
 
 These are correctness checks, not latency benchmarks. The branch smoke ran on a local

@@ -17,6 +17,8 @@ path = "src/worker.rs"
 default = []
 stealth = ["obscura-browser/stealth", "obscura-net/stealth", "obscura-mcp/stealth"]
 render = ["obscura-browser/render", "obscura-cdp/render", "obscura-mcp/render"]
+# Test-only transport fault for the scrape retry regression. Not in defaults.
+test-fault-injection = []
 
 [dependencies]
 obscura-browser = { workspace = true }

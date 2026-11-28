@@ -83,6 +83,19 @@ impl WorkerResponse {
     }
 }
 
+#[cfg(feature = "test-fault-injection")]
+fn fail_transport_once() {
+    let Ok(marker) = std::env::var("OBSCURA_WORKER_FAULT_TRANSPORT_ONCE") else {
+        return;
+    };
+    let marker = std::path::Path::new(&marker);
+    if !marker.exists() {
+        let _ = std::fs::write(marker, "first worker failed");
+        // Exit without a response so the CLI sees an EOF/transport failure.
+        std::process::exit(42);
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     tracing_subscriber::fmt()
@@ -145,6 +158,8 @@ async fn main() {
 
         let resp = match cmd {
             WorkerCommand::Navigate { url, wait_until, lazy_js } => {
+                #[cfg(feature = "test-fault-injection")]
+                fail_transport_once();
                 page.set_lazy_js(lazy_js);
                 match page.navigate_with_wait(&url, wait_until.into()).await {
                     Ok(()) => {
