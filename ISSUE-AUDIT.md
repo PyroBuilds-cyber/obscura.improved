@@ -6,7 +6,7 @@ Audited 2026-11-28 against this checkout (base `90d0f2d` plus audit changes). Th
 
 | Issue | Title | Verdict | Evidence |
 |---|---|---|---|
-| [#481](https://github.com/h4ckf0r0day/obscura/issues/481) | navigator.userAgent contradicts the User-Agent request header on every platform | OPEN | Not fixed or disproved in this audit; see issue. |
+| [#481](https://github.com/h4ckf0r0day/obscura/issues/481) | navigator.userAgent contradicts the User-Agent request header on every platform | FIXED | implemented: stealth pages now set `navigator.userAgent` from the same resolved context UA used by the HTTP client instead of the fixed stealth constant; focused stealth test added, but the stealth feature build could not run here because NASM is unavailable for BoringSSL. |
 | [#491](https://github.com/h4ckf0r0day/obscura/issues/491) | Obscura doesn't automatically fallback to direct access when server on `HTTP_PROXY`/`HTTPS_PROXY` is down | UNRECOGNISED | [expected behavior / product request](unrecognised.issue/0491-obscura-doesn-t-automatically-fallback-to-direct-access-when-server-on.md) |
 | [#527](https://github.com/h4ckf0r0day/obscura/issues/527) | canvas / WebGL / AudioContext fingerprint support | UNRECOGNISED | [feature request](unrecognised.issue/0527-canvas-webgl-audiocontext-fingerprint-support.md) |
 | [#531](https://github.com/h4ckf0r0day/obscura/issues/531) | [Feature] Configurable module evaluation timeout, DOM.scrollIntoViewIfNeeded CDP support, and V8 watchdog tuning for complex SPA hydration | FIXED | implemented: `DOM.scrollIntoViewIfNeeded` is implemented in `crates/obscura-cdp/src/domains/dom.rs`; module and script budgets are documented as `OBSCURA_MODULE_BUDGET_MS` / `OBSCURA_SCRIPT_DEADLINE_MS` in `docs/Environment-variables.md`. |

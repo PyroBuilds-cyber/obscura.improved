@@ -2157,7 +2157,15 @@ impl Page {
         #[cfg(feature = "stealth")]
         if self.stealth_client.is_some() {
             rt.set_stealth(true);
-            rt.set_user_agent(self.context.user_agent_override.as_deref().unwrap_or(obscura_net::STEALTH_USER_AGENT));
+            // Keep navigator.userAgent on the same resolved UA the client
+            // sends in the request header. The stealth constant and the
+            // randomly selected profile version can differ (#481).
+            rt.set_user_agent(
+                self.context
+                    .user_agent_override
+                    .as_deref()
+                    .unwrap_or(&self.context.user_agent),
+            );
             rt.set_platform(
                 obscura_net::STEALTH_NAVIGATOR_PLATFORM,
                 obscura_net::STEALTH_UA_PLATFORM,
@@ -5691,6 +5699,17 @@ mod tests {
     use base64::Engine as _;
     use std::sync::Arc;
     use obscura_dom::parse_html;
+
+    #[cfg(feature = "stealth")]
+    #[test]
+    fn stealth_navigator_matches_the_resolved_client_user_agent() {
+        let context=std::sync::Arc::new(crate::BrowserContext::with_storage_and_network("stealth-ua".into(),None,true,None,None,false));
+        let expected=context.user_agent.clone();
+        let mut page=super::Page::new("stealth-ua".into(),context);
+        page.url=Some(url::Url::parse("https://example.test/").unwrap());
+        page.dom=Some(parse_html("<html><body></body></html>"));page.init_js();
+        assert_eq!(page.evaluate_script("navigator.userAgent").unwrap(),serde_json::json!(expected));
+    }
 
     #[cfg(feature = "stealth")]
     #[test]
