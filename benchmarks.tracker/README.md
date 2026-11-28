@@ -7,7 +7,7 @@
 
 **Project:** `projects/obscura`
 **Tracker started:** 2026-11-28
-**Commits covered:** `d569c60`, `5d29223`, `0b3d7ee`, `4426638`; the real A/B is in the commit that adds `06-real-static-ssr-ab.md`.
+**Commits covered:** `d569c60`, `5d29223`, `0b3d7ee`, `4426638`; the real A/B is in the commit that adds `06-real-static-ssr-ab.md`; the issue-audit set covers the code at `90d0f2d` with docs at `5f25cab`.
 **Machine:** HP Victus 15, AMD Ryzen 5 8645HS (6 cores / 12 threads, Zen 4, 4.3 GHz boost,
 6 MiB L2, 16 MiB L3), 16 GB DDR5-5600, Windows 11 x86-64.
 **Build:** MSVC release, `cargo build --release -p obscura-cli --bins --features render`,
@@ -29,6 +29,7 @@ used the same build flags and the same machine.
 | 9 | [Meta-refresh gate](04-correctness-and-memory.md#meta-refresh-gate) | correctness | lazy/eager parity 2/2 | browser test |
 | 10 | [Exploratory early runs](05-exploratory-runs.md) | mixed | archived, not used for a phase claim | `data/exploratory-*.json` |
 | 11 | [Real static/SSR lazy-vs-eager A/B](06-real-static-ssr-ab.md) | wall / CPU / RSS / parity | wall neutral; CPU −12.2% c1, −4.6% c4; 11/11 content parity | `data/phase-1.3-real-static-ssr-stable11-7round.json` |
+| 12 | [Issue-audit DOM fixes — local A/B](07-issue-audit-dom-ab.md) | wall / CPU / RSS / functional gate | current wall 4.98% slower, CPU equal, RSS 1.33% higher; 96/96 results, 0 errors; wall within ±10% noise | `data/issue-audit-dom-ab.json` |
 
 ## What “benchmark” means here
 
@@ -83,3 +84,6 @@ such, not hidden.
   run is archived as a sensitivity set; no run was deleted.
 - Gains are not additive across phases: the render-intent, lazy-V8, body-bound and
   connection-pool sets use different corpora and different code states.
+- The issue-audit DOM set is a local 96-page repetition of one fixture, not 96
+  independent sites. Its wall difference is below the ±10% noise floor; it is a
+  functional and regression check, not a speed claim.

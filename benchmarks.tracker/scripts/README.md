@@ -19,6 +19,7 @@ that ran them; adjust those paths if re-running elsewhere.
 | `lazy_js_parity.py` | Fetch/scrape output parity for lazy vs eager on static, scripted, HTML, Markdown and eval fixtures |
 | `real_lazy_ab.py` | Real static/SSR A/B: 5/7 rounds at c1/c4; current default is the 12-page set, overridden by `REAL_AB_CORPUS`, `REAL_AB_OUT`, `REAL_AB_ROUNDS`; process-tree wall/CPU/RSS and embedded parity |
 | `real_lazy_parity.py` | Dedicated `fetch --dump markdown` SHA-256 parity for the real corpus, with one retry per mismatched pair |
+| `audit_dom_ab.py` | Issue-audit DOM A/B: 96 local fixture pages, 7 rounds at c1; pre-audit vs current; process-tree wall/CPU/RSS and functional marker gate |
 
 `bench_profile.ps1` samples the root working set every 100 ms and queries the Job Object
 after exit. `lazy_js_profile.py` samples the whole process tree every 10 ms for CPU and

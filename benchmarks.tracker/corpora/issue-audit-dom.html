@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>issue audit DOM fixture</title></head>
+<body>
+<select id="single">
+  <option value="a">Alpha</option>
+  <option value="b" selected>Beta</option>
+</select>
+<select id="multi" multiple>
+  <option selected>A</option>
+  <option>B</option>
+  <option selected>C</option>
+</select>
+<svg id="root"><g id="group"><path id="path" d="M0 0 L1 1"></path></g></svg>
+<p id="out">before</p>
+<script>
+  var single = document.getElementById('single');
+  var multi = document.getElementById('multi');
+  var path = document.getElementById('path');
+  var out = document.getElementById('out');
+  out.textContent = [
+    'selected=' + single.selectedOptions.length,
+    'multiple=' + multi.selectedOptions.length,
+    'owner=' + (path.ownerSVGElement ? path.ownerSVGElement.id : 'none'),
+    'viewport=' + (path.viewportElement ? path.viewportElement.id : 'none')
+  ].join(';');
+</script>
+</body>
+</html>
