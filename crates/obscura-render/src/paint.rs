@@ -3247,6 +3247,33 @@ pub fn paint_dom_scrolled_at_animation_time_with_surface_color_and_resources(
     paint_prepared_with_surface_color(tree, &mut prepared, resources, scroll, surface_color)
 }
 
+/// Animation-aware one-shot paint that also reads live `<canvas>` backing
+/// stores. The fallback capture path reconstructs layout instead of reusing
+/// the retained one, so it must be handed the runtime's canvas surfaces too;
+/// otherwise a canvas disappeared from any ad-hoc viewport screenshot (#1084).
+pub fn paint_dom_scrolled_at_animation_time_with_surface_color_resources_and_canvas_surfaces(
+    tree: &DomTree,
+    viewport: (f32, f32),
+    base_url: Option<&str>,
+    scroll: (f32, f32),
+    animation_sample_time: crate::AnimationSampleTime,
+    surface_color: [u8; 4],
+    resources: &mut RenderResourceCache,
+    canvas_surfaces: &dyn CanvasSurfaceSource,
+) -> Option<Pixmap> {
+    let mut prepared =
+        prepare_dom_at_animation_time(tree, viewport, base_url, resources, animation_sample_time)?;
+    let resolved = prepared.resolve_scroll_state(tree, scroll, &Default::default());
+    paint_prepared_with_scroll_and_surface_color_and_canvas_surfaces(
+        tree,
+        &mut prepared,
+        resources,
+        &resolved,
+        surface_color,
+        canvas_surfaces,
+    )
+}
+
 /// Resolve image candidates and web fonts, then create the single final layout
 /// shared by CSS geometry consumers and repeated paint.
 pub fn prepare_dom(
@@ -7742,6 +7769,30 @@ pub fn screenshot_png_scrolled_at_animation_time_with_surface_color_and_resource
         animation_sample_time,
         surface_color,
         resources,
+    )
+    .and_then(|pixmap| pixmap.encode_png().ok())
+}
+
+/// PNG convenience wrapper for the canvas-aware fallback paint above.
+pub fn screenshot_png_scrolled_at_animation_time_with_surface_color_resources_and_canvas_surfaces(
+    tree: &DomTree,
+    viewport: (f32, f32),
+    base_url: Option<&str>,
+    scroll: (f32, f32),
+    animation_sample_time: crate::AnimationSampleTime,
+    surface_color: [u8; 4],
+    resources: &mut RenderResourceCache,
+    canvas_surfaces: &dyn CanvasSurfaceSource,
+) -> Option<Vec<u8>> {
+    paint_dom_scrolled_at_animation_time_with_surface_color_resources_and_canvas_surfaces(
+        tree,
+        viewport,
+        base_url,
+        scroll,
+        animation_sample_time,
+        surface_color,
+        resources,
+        canvas_surfaces,
     )
     .and_then(|pixmap| pixmap.encode_png().ok())
 }

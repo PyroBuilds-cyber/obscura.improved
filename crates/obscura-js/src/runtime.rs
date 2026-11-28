@@ -1958,6 +1958,7 @@ impl ObscuraJsRuntime {
             render_resources,
             render_media,
             dynamic_fonts,
+            canvas_surfaces,
             ..
         } = &mut *state;
         // An ad-hoc capture must select the same preference rules as CSSOM.
@@ -1973,11 +1974,13 @@ impl ObscuraJsRuntime {
                 &mut timeline,
             )?;
             let resolved = prepared.resolve_scroll_state(tree, scroll, &Default::default());
-            return obscura_render::screenshot_prepared_with_scroll_and_surface_color(
-                tree, &mut prepared, render_resources, &resolved, surface_color,
+            let canvas_surfaces = RuntimeCanvasSurfaceSource(canvas_surfaces);
+            return obscura_render::screenshot_prepared_with_scroll_and_surface_color_and_canvas_surfaces(
+                tree, &mut prepared, render_resources, &resolved, surface_color, &canvas_surfaces,
             );
         }
-        obscura_render::screenshot_png_scrolled_at_animation_time_with_surface_color_and_resources(
+        let canvas_surfaces = RuntimeCanvasSurfaceSource(canvas_surfaces);
+        obscura_render::screenshot_png_scrolled_at_animation_time_with_surface_color_resources_and_canvas_surfaces(
             dom.as_ref()?,
             viewport,
             base_url,
@@ -1985,6 +1988,7 @@ impl ObscuraJsRuntime {
             animation_sample_time,
             surface_color,
             render_resources,
+            &canvas_surfaces,
         )
     }
 
@@ -19597,6 +19601,50 @@ mod tests {
         assert!(
             padded_content.red() > 220 && padded_content.green() < 40 && padded_content.blue() < 40,
             "canvas bitmap must start at the CSS content-box origin"
+        );
+    }
+
+    #[cfg(feature = "render")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn fallback_screenshot_paints_live_canvas_surfaces() {
+        let dom = parse_html(
+            r#"<html style="margin:0"><body style="margin:0;background:#0000ff">
+                <canvas id="paint" width="8" height="8"
+                  style="display:block;width:8px;height:8px"></canvas>
+            </body></html>"#,
+        );
+        let mut rt = ObscuraJsRuntime::new();
+        rt.set_dom(dom);
+        rt.set_url("http://example.test/canvas-fallback");
+        rt.set_viewport(16.0, 8.0);
+        rt.run_page_init();
+        rt.execute_script(
+            "canvas-fill",
+            "const ctx = document.getElementById('paint').getContext('2d'); ctx.fillStyle = '#ff0000'; ctx.fillRect(0, 0, 8, 8);",
+        )
+        .expect("fill live canvas backing");
+
+        // This is the ad-hoc capture path Page uses when its viewport does not
+        // match the retained layout key. It rebuilds layout, but must still
+        // read the live canvas backing store (#1084).
+        let png = rt
+            .screenshot_unprepared_with_retained_resources(
+                (16.0, 8.0),
+                Some("http://example.test/canvas-fallback"),
+                (0.0, 0.0),
+                obscura_render::AnimationSampleTime::default(),
+                [255, 255, 255, 255],
+            )
+            .expect("fallback canvas screenshot");
+        let pixmap = obscura_render::Pixmap::decode_png(&png).expect("decode fallback screenshot");
+        let pixel = pixmap.pixel(2, 2).expect("canvas pixel");
+        assert!(
+            pixel.red() > 220 && pixel.green() < 40 && pixel.blue() < 40,
+            "fallback lost the canvas surface: rgba({}, {}, {}, {})",
+            pixel.red(),
+            pixel.green(),
+            pixel.blue(),
+            pixel.alpha()
         );
     }
 
