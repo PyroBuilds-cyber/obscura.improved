@@ -723,6 +723,19 @@ fn remote_object_from_info(info: &RemoteObjectInfo) -> Value {
 
     if let Some(ref subtype) = info.subtype {
         obj["subtype"] = json!(subtype);
+    } else if matches!(
+        info.class_name.as_str(),
+        "NodeList"
+            | "HTMLCollection"
+            | "HTMLFormControlsCollection"
+            | "HTMLOptionsCollection"
+            | "FileList"
+            | "DOMTokenList"
+            | "NamedNodeMap"
+    ) {
+        // Chrome reports array-like DOM collections with subtype "array" so a
+        // CDP client treats them as lists rather than opaque objects (#1539).
+        obj["subtype"] = json!("array");
     }
 
     if !info.class_name.is_empty() {
