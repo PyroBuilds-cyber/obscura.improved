@@ -113,5 +113,20 @@ async fn issue_batch_40_cdp_regressions() {
         let closed = evaluate(&mut ws, 8,
             "document.getElementById('d').open", &session, json!({})).await;
         assert_eq!(closed["result"]["result"]["value"], false, "{closed}");
+
+        let touch_on = call(&mut ws, 9, "Emulation.setTouchEmulationEnabled",
+            json!({"enabled":true}), Some(&session)).await;
+        assert!(touch_on.get("error").is_none(), "{touch_on}");
+        let coarse = evaluate(&mut ws, 10,
+            "[matchMedia('(pointer:coarse)').matches,matchMedia('(any-pointer:coarse)').matches,matchMedia('(hover:none)').matches,matchMedia('(any-hover:none)').matches,navigator.maxTouchPoints].join(',')",
+            &session, json!({})).await;
+        assert_eq!(coarse["result"]["result"]["value"], "true,true,true,true,1", "{coarse}");
+        let touch_off = call(&mut ws, 11, "Emulation.setTouchEmulationEnabled",
+            json!({"enabled":false}), Some(&session)).await;
+        assert!(touch_off.get("error").is_none(), "{touch_off}");
+        let fine = evaluate(&mut ws, 12,
+            "[matchMedia('(pointer:coarse)').matches,matchMedia('(hover:none)').matches,navigator.maxTouchPoints].join(',')",
+            &session, json!({})).await;
+        assert_eq!(fine["result"]["result"]["value"], "false,false,0", "{fine}");
     }).await;
 }

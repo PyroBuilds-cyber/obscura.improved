@@ -10374,6 +10374,7 @@ function _evaluateMediaDimension(feature) {
 
 let _prefersDark = false;
 let _prefersReducedMotion = false;
+let _touchEmulation = false;
 
 function _evaluateMediaFeature(raw) {
   let feature = raw.trim().toLowerCase();
@@ -10397,9 +10398,12 @@ function _evaluateMediaFeature(raw) {
   if (match) return match[1] === (_prefersReducedMotion ? 'reduce' : 'no-preference');
 
   match = feature.match(/^(pointer|any-pointer)\s*:\s*(none|coarse|fine)$/);
-  if (match) return match[2] === 'fine';
+  if (match) {
+    if (match[2] === 'none') return false;
+    return match[2] === 'coarse' ? _touchEmulation : !_touchEmulation;
+  }
   match = feature.match(/^(hover|any-hover)\s*:\s*(none|hover)$/);
-  if (match) return match[2] === 'hover';
+  if (match) return match[2] === 'none' ? _touchEmulation : !_touchEmulation;
 
   if (feature === 'color') return true;
   match = feature.match(/^color\s*:\s*(\d+)$/);
@@ -10460,6 +10464,11 @@ const _mediaQueryState = new WeakMap();
 globalThis.__obscura_update_media_preferences = () => {
   _prefersDark = !!_domParse("prefers_dark");
   _prefersReducedMotion = !!_domParse("prefers_reduced_motion");
+  globalThis.__obscura_recompute_media_queries();
+};
+globalThis.__obscura_set_touch_emulation = (enabled) => {
+  _touchEmulation = !!enabled;
+  navigator.maxTouchPoints = _touchEmulation ? 1 : 0;
   globalThis.__obscura_recompute_media_queries();
 };
 globalThis.__obscura_recompute_media_queries = () => {

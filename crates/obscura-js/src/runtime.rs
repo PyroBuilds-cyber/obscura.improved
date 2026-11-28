@@ -1774,6 +1774,18 @@ impl ObscuraJsRuntime {
         }
     }
 
+    /// Mirror CDP touch emulation on the JS side. The flag changes the pointer
+    /// and hover media features and `navigator.maxTouchPoints`; it does not
+    /// synthesize touch input.
+    pub fn set_touch_emulation(&mut self, enabled: bool) {
+        let realms = self.realm_states().borrow().media_realms();
+        let script = format!("globalThis.__obscura_set_touch_emulation({enabled});");
+        let _ = self.execute_runtime_script("<touch-emulation>", script.clone());
+        for (context, _) in realms {
+            let _ = self.eval_in_realm(&context, &script);
+        }
+    }
+
     #[cfg(feature = "render")]
     pub fn prefers_dark_color_scheme(&self) -> bool {
         self.state.borrow().media_preferences.get().1
