@@ -164,6 +164,10 @@ pub struct JsNetworkEvent {
     pub intercepted: bool,
     pub url: String,
     pub method: String,
+    /// Request headers as sent by the page script (#1246).
+    pub headers: HashMap<String, String>,
+    /// Request body text, when one was sent.
+    pub post_data: Option<String>,
     pub resource_type: String,
     pub status: u16,
     pub response_headers: HashMap<String, String>,
@@ -1160,7 +1164,8 @@ mod retained_body_tests {
     fn event(id: &str, size: usize) -> JsNetworkEvent {
         JsNetworkEvent {
             request_id: id.into(), intercepted: false, url: "https://example.test/body".into(),
-            method: "GET".into(), resource_type: "Fetch".into(), status: 200,
+            method: "GET".into(), headers: HashMap::new(), post_data: None,
+            resource_type: "Fetch".into(), status: 200,
             response_headers: HashMap::new(), body_size: size, timestamp: 0.0, error_text: None,
         }
     }
@@ -2040,6 +2045,9 @@ fn retained_style_mutation(
                 .into(),
             )
         }
+        "set_inner_html" | "set_inner_html_context" => Some(
+            obscura_render::TreeStyleMutation::ReplaceChildren { parent: node }.into(),
+        ),
         "append_child" => {
             let child = NodeId::new(arg2.parse::<u32>().ok()?);
             dom.with_node(node, |_| ())?;
@@ -2250,9 +2258,10 @@ impl RenderResourceFetcher {
             let kind = if request.resource_type == ResourceType::Font { "Font" } else { "Image" };
             let (resolver, resolution) = tokio::sync::oneshot::channel();
             if interception.tx.send(InterceptedRequest { request_id: request_id.clone(), page_id: interception.page_id.clone(),
-                url: url.to_string(), method: method.clone(), headers: request_headers,
+                url: url.to_string(), method: method.clone(), headers: request_headers.clone(),
                 resource_type: kind.into(), resolver }).is_ok() {
                 event = Some(JsNetworkEvent { request_id, intercepted: true, url: url.to_string(), method: method.clone(),
+                    headers: request_headers.clone(), post_data: None,
                     resource_type: kind.into(), status: 0, response_headers: HashMap::new(), body_size: 0,
                     timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
                     error_text: Some("net::ERR_FAILED".into()) });
@@ -4877,11 +4886,19 @@ async fn fetch_url_inner(
     }
     page_in_flight.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _page_in_flight = PageInFlightGuard(page_in_flight);
+    let request_headers: HashMap<String, String> =
+        serde_json::from_str(&headers_json).unwrap_or_default();
+    let request_post_data = if body.is_empty() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&body).into_owned())
+    };
     let mut network_guard = FetchNetworkGuard {
         state: Rc::downgrade(state.borrow().borrow::<SharedState>()),
         event: Some(JsNetworkEvent {
             request_id: request_id.clone(), intercepted: false,
-            url: url.clone(), method: method.clone(), status: 0,
+            url: url.clone(), method: method.clone(), headers: request_headers.clone(),
+            post_data: request_post_data.clone(), status: 0,
             resource_type: resource_type_name.to_string(),
             response_headers: HashMap::new(), body_size: 0, timestamp: 0.0, error_text: None,
         }),
@@ -4898,8 +4915,7 @@ async fn fetch_url_inner(
 
     let mut was_intercepted = false;
     if let Some(tx) = intercept_tx {
-        let custom_headers: HashMap<String, String> =
-            serde_json::from_str(&headers_json).unwrap_or_default();
+        let custom_headers = request_headers.clone();
         let (resolve_tx, resolve_rx) = tokio::sync::oneshot::channel();
         let intercepted = InterceptedRequest {
             request_id: request_id.clone(),
@@ -4928,7 +4944,8 @@ async fn fetch_url_inner(
                     record_js_network_completion(&state, JsNetworkEvent {
                         request_id: request_id.clone(), intercepted: true,
                         error_text: None,
-                        url: url.clone(), method: method.clone(), status,
+                        url: url.clone(), method: method.clone(),
+                        headers: request_headers.clone(), post_data: None, status,
                         resource_type: resource_type_name.to_string(),
                         response_headers: h.clone(), body_size,
                         timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -4974,6 +4991,15 @@ async fn fetch_url_inner(
                     override_method = method;
                     override_headers = headers;
                     override_body = body;
+                    if let Some(event) = network_guard.event.as_mut() {
+                        if let Some(ref headers) = override_headers {
+                            event.headers = headers.clone();
+                        }
+                        if let Some(ref body) = override_body {
+                            event.post_data = (!body.is_empty())
+                                .then(|| String::from_utf8_lossy(body).into_owned());
+                        }
+                    }
                     tracing::debug!(
                         "Interception: continue (overrides url={} method={} headers={} body={})",
                         override_url.is_some(),
@@ -5457,7 +5483,8 @@ async fn fetch_url_inner(
             record_js_network_completion(&state, JsNetworkEvent {
                 request_id, intercepted: was_intercepted,
                 error_text: None,
-                url: current_url, method: current_method.as_str().to_string(), status,
+                url: current_url, method: current_method.as_str().to_string(),
+                headers: custom_headers.clone(), post_data: request_post_data, status,
                 resource_type: resource_type_name.to_string(),
                 response_headers: resp_headers, body_size: resp_bytes.len(),
                 timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -10478,6 +10505,7 @@ fn op_intersection_observer_measurements(state: &OpState, #[string] nids_json: S
                 "borderLeftWidth": style_value(&snapshot, "border-left-width"),
                 "overflowX": style_value(&snapshot, "overflow-x"),
                 "overflowY": style_value(&snapshot, "overflow-y"),
+                "position": style_value(&snapshot, "position"),
             }))
         })
         .collect::<Vec<_>>();

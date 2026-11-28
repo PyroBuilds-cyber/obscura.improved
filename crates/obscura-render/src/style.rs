@@ -88,8 +88,10 @@ pub fn ua_style(tag: &str) -> LayoutStyle {
         // which otherwise paints an empty box the size of the image).
         style.display = crate::Display::None;
     } else if tag == "pre" {
-        // HTML's UA sheet preserves source whitespace in preformatted blocks.
+        // HTML's UA sheet preserves source whitespace in preformatted blocks
+        // and renders them in the fixed-pitch face.
         style.white_space = Some(crate::WhiteSpace::Pre);
+        style.font_family = Some("monospace".to_string());
     } else if tag == "body" {
         style.margin = Edges {
             top: 8.0,
@@ -156,6 +158,28 @@ pub fn ua_style(tag: &str) -> LayoutStyle {
     } else if tag == "a" {
         style.color = Some([0, 0, 238, 255]); // blue
         style.underline = Some(true); // UA default: links are underlined
+    } else if tag == "small" || tag == "sub" || tag == "sup" {
+        // Chrome's UA sheet uses `font-size: smaller`, which is 5/6 of the
+        // inherited size (13.333px from a 16px parent).
+        style.font_size = None;
+        style.font_size_raw = Some(crate::Dimension::Em(5.0 / 6.0));
+    } else if tag == "big" {
+        // `font-size: larger`, 1.2 times the inherited size.
+        style.font_size = None;
+        style.font_size_raw = Some(crate::Dimension::Em(1.2));
+    } else if tag == "mark" {
+        style.background_color = Some([255, 255, 0, 255]);
+        style.color = Some([0, 0, 0, 255]);
+    } else if tag == "u" || tag == "ins" {
+        style.underline = Some(true);
+    } else if tag == "s" || tag == "del" || tag == "strike" {
+        style.line_through = Some(true);
+    } else if matches!(tag, "blockquote" | "figure") {
+        // Chrome: margin-block 1em, margin-inline 40px.
+        style.margin_relative[0] = Some(crate::Dimension::Em(1.0));
+        style.margin_relative[2] = Some(crate::Dimension::Em(1.0));
+        style.margin_relative[1] = Some(crate::Dimension::Em(2.5));
+        style.margin_relative[3] = Some(crate::Dimension::Em(2.5));
     } else if tag == "iframe" {
         // HTML's UA sheet gives frames a two-pixel inset border. The paint
         // and geometry models share the same four-side used state.
@@ -7203,6 +7227,20 @@ fn apply_font_size(style: &mut LayoutStyle, value: &str) {
         return;
     }
     style.font_size_expression = None;
+    // Relative keywords scale the inherited size: 1.2x up, 5/6 down.
+    match value.to_ascii_lowercase().as_str() {
+        "larger" => {
+            style.font_size = None;
+            style.font_size_raw = Some(crate::Dimension::Em(1.2));
+            return;
+        }
+        "smaller" => {
+            style.font_size = None;
+            style.font_size_raw = Some(crate::Dimension::Em(5.0 / 6.0));
+            return;
+        }
+        _ => {}
+    }
     match dimension_value(value) {
         crate::Dimension::Px(p) => {
             style.font_size = Some(p);

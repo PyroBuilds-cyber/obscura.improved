@@ -380,6 +380,7 @@ async fn fetch_module(
         event: Some(JsNetworkEvent {
             request_id: request_id.clone(), intercepted: false,
             url: url.clone(), method: "GET".to_string(),
+            headers: HashMap::new(), post_data: None,
             resource_type: "Script".to_string(), status: 0,
             response_headers: Default::default(), body_size: 0,
             timestamp: 0.0, error_text: None,
@@ -459,6 +460,7 @@ async fn fetch_module(
             record_network_completion(&mut state, JsNetworkEvent {
                 request_id, intercepted: false,
                 url: resp.url.to_string(), method: "GET".to_string(),
+                headers: HashMap::new(), post_data: None,
                 resource_type: "Script".to_string(), status: resp.status,
                 response_headers: resp.headers.clone(), body_size: resp.body.len(),
                 timestamp: std::time::SystemTime::now()

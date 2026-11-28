@@ -686,7 +686,15 @@ async function _loadLinkedStylesheet(c) {
   // Read both so the property-assignment form (the common framework pattern)
   // and the parsed-from-HTML form are both recognized.
   const rel = (c.getAttribute('rel') || c.rel || '').toString().toLowerCase();
-  if (!rel.split(/\s+/).includes('stylesheet')) return;
+  const relTokens = rel.split(/\s+/);
+  if (!relTokens.includes('stylesheet')) {
+    // `rel=preload` fetches without applying, then fires load/error. React 19
+    // and Next.js wait on that event before revealing a lazy chunk (#1244).
+    if (relTokens.includes('preload') || relTokens.includes('modulepreload')) {
+      _loadPreloadedLink(c);
+    }
+    return;
+  }
   const href = c.getAttribute('href');
   if (!href) return;
   if (!c.getAttribute('rel') && c.rel) c.setAttribute('rel', String(c.rel));
@@ -711,6 +719,40 @@ async function _loadLinkedStylesheet(c) {
     try { _fireResourceEvent(c, 'load'); } catch(e) {}
   } catch(e) {
     try { _fireResourceEvent(c, 'error'); } catch(e) {}
+  }
+}
+
+async function _loadPreloadedLink(c) {
+  const href = c.getAttribute('href');
+  if (!href) return;
+  if (!c.getAttribute('rel') && c.rel) c.setAttribute('rel', String(c.rel));
+  const fullUrl = _resolveResourceUrl(href);
+  const as = (c.getAttribute('as') || c.as || '').toString().toLowerCase();
+  let pageOrigin = "";
+  try { pageOrigin = new URL(_domParse("document_url") || "about:blank").origin; } catch (e) {}
+  try {
+    if (as === 'style') {
+      // A preloaded stylesheet is fetched and parsed but deliberately not
+      // inserted into the cascade; only the completion event is observable.
+      await _fetchLinkedCss(fullUrl, pageOrigin);
+    } else {
+      const destination = as === 'script' ? 'Script'
+        : as === 'style' ? 'Style'
+        : as === 'image' ? 'Image'
+        : as === 'font' ? 'Font'
+        : 'Fetch';
+      const raw = await __obscuraCore.ops.op_fetch_url(
+        fullUrl, 'GET', '{}', new Uint8Array(0), pageOrigin,
+        'no-cors', 'same-origin', destination
+      );
+      const response = JSON.parse(raw);
+      if (response.blocked || !(response.status > 0 && response.status < 400)) {
+        throw new Error('preload failed');
+      }
+    }
+    _fireResourceEvent(c, 'load');
+  } catch (e) {
+    _fireResourceEvent(c, 'error');
   }
 }
 
@@ -4542,6 +4584,10 @@ class Element extends Node {
         _reconcileWindowNamedProperty(previousWindowName);
       }
     }
+    if (n === "id" || n === "name") {
+      const owningForm = this.closest && this.closest("form");
+      if (owningForm) { _ensureFormNamedProperties(owningForm); _reconcileFormNamedProperties(owningForm); }
+    }
     if (n === "style") _elementStyleGet(this)?._replaceFromAttribute(value);
     _eventHandlerAttributeChanged(this, n);
     if (popoverPrev !== undefined) this._popoverTypeMaybeChanged(popoverPrev);
@@ -4604,6 +4650,10 @@ class Element extends Node {
     if (previousWindowName
         && (n === "id" || (n === "name" && _windowNameEligibleElement(this)))) {
       _reconcileWindowNamedProperty(previousWindowName);
+    }
+    if (n === "id" || n === "name") {
+      const owningForm = this.closest && this.closest("form");
+      if (owningForm) _reconcileFormNamedProperties(owningForm);
     }
     if (n === "style") _elementStyleGet(this)?._replaceFromAttribute("");
     if (handlerWasPresent) _eventHandlerAttributeChanged(this, n);
@@ -5427,7 +5477,45 @@ class Element extends Node {
   _resetIframeFrame() {
     _resetIframeElement(this);
   }
+  _runJavaScriptUrl(url) {
+    // A `javascript:` URL runs in the frame's own realm; when its completion
+    // value is a string, that string replaces the frame document. Chrome does
+    // this for dynamically created frames and the URL is never fetched (#1245).
+    _connectFrameContext(this);
+    this._resetIframeFrame();
+    this._iframeLoadingUrl = url;
+    const el = this;
+    let code = url.replace(/^\s*javascript:/i, "");
+    try { code = decodeURIComponent(code); } catch (_error) {}
+    try {
+      if (!_ensureInitialFrameRealm(el)) {
+        el._iframeLoadedUrl = 'about:blank';
+        el.dispatchEvent(new Event('error'));
+        return;
+      }
+      const result = el._iframeWin.eval(code);
+      if (typeof result === 'string') {
+        try {
+          const doc = el._iframeWin.document;
+          doc.open();
+          doc.write(result);
+          doc.close();
+        } catch (_error) {
+          try { el._iframeWin.document.body.innerHTML = result; } catch (_error2) {}
+        }
+      }
+      el._iframeLoadedUrl = 'about:blank';
+      el.dispatchEvent(new Event('load'));
+    } catch (_error) {
+      el._iframeLoadedUrl = 'about:blank';
+      el.dispatchEvent(new Event('error'));
+    }
+  }
   _loadIframeSrc(url, submission) {
+    if (/^\s*javascript:/i.test(String(url || ''))) {
+      this._runJavaScriptUrl(String(url));
+      return;
+    }
     _connectFrameContext(this);
     if (!submission && this.hasAttribute('srcdoc')) { this._loadIframeSrcdoc(); return; }
     if (url === 'about:blank' || !url) { this._resetIframeFrame(); if (submission) _ensureInitialFrameRealm(this); return; }
@@ -7271,10 +7359,10 @@ class Document extends Node {
     if (!this._styleSheetList) this._styleSheetList = new StyleSheetList(this);
     return this._styleSheetList;
   }
-  get forms() { return this.querySelectorAll("form"); }
-  get images() { return this.querySelectorAll("img"); }
-  get links() { return this.querySelectorAll("a[href], area[href]"); }
-  get scripts() { return this.querySelectorAll("script"); }
+  get forms() { return HTMLCollection._from(this.querySelectorAll("form")); }
+  get images() { return HTMLCollection._from(this.querySelectorAll("img")); }
+  get links() { return HTMLCollection._from(this.querySelectorAll("a[href], area[href]")); }
+  get scripts() { return HTMLCollection._from(this.querySelectorAll("script")); }
   get cookie() {
     // A document without a browsing context is cookie-averse.
     if (this._detached) return "";
@@ -12171,8 +12259,11 @@ globalThis.IntersectionObserver = class IntersectionObserver {
     // exposes offscreen children of nested carousels, virtual lists, and lazy
     // loading viewports. Use each ancestor's padding box, independently by
     // axis, matching Chromium's rectangular overflow clip chain.
+    // A viewport-fixed target is positioned against the viewport, so ordinary
+    // overflow ancestors do not clip it (#1529).
+    const viewportFixed = _ioElementStyle(target, measurements).position === "fixed";
     let ancestor = target.parentNode || target.host || null;
-    while (inRootTree && ancestor && ancestor !== this._root && ancestor.nodeType !== 9) {
+    while (inRootTree && !viewportFixed && ancestor && ancestor !== this._root && ancestor.nodeType !== 9) {
       if (ancestor instanceof Element) {
         const style = _ioElementStyle(ancestor, measurements);
         const clipX = _ioClipsOverflow(style.overflowX);
@@ -16290,9 +16381,11 @@ function _ensureWindowNamedProperty(name) {
     });
     _windowNamedPropertyNames.add(name);
   } catch (_error) {}
+  _ensureDocumentNamedProperty(name);
 }
 
 function _reconcileWindowNamedProperty(name) {
+  _reconcileDocumentNamedProperty(name);
   if (!_windowNamedPropertyNames.has(name)) return;
   if (_windowNamedCandidates(name).length !== 0) return;
   try { delete globalThis[name]; } catch (_error) {}
@@ -16304,6 +16397,9 @@ function _windowNamedNamesInTree(root) {
 }
 
 function _registerWindowNamedTree(root) {
+  // Form controls are exposed by id/name on their owning form even when the
+  // form lives in a shadow tree, so register them before the document check.
+  _registerFormNamedTree(root);
   // Window named access only considers the document tree. Detached nodes and
   // attached shadow trees must not manufacture own Window properties. Check
   // connectivity first: getRootNode() walks every ancestor, which made the
@@ -16319,11 +16415,151 @@ function _reconcileWindowNamedProperties(names) {
   if (!doc) return;
   const present = _windowNamedNamesInTree(doc);
   for (const name of names) {
+    _reconcileDocumentNamedProperty(name);
     if (_windowNamedPropertyNames.has(name) && !present.has(name)) {
       try { delete globalThis[name]; } catch (_error) {}
       _windowNamedPropertyNames.delete(name);
     }
   }
+}
+
+// Document named access (#1436): `document.frmMain` and `document.logo`
+// expose the same id/legacy-name elements as Window, but resolve to elements
+// (an iframe name yields the iframe, not its child browsing context). The
+// accessors are installed next to the Window ones so renames, insertions and
+// removals keep both surfaces in step.
+const _documentNamedPropertyNames = new Set();
+
+function _documentNamedValue(name) {
+  const matches = _windowNamedCandidates(name);
+  if (matches.length === 0) return undefined;
+  if (matches.length > 1) return HTMLCollection._from(matches.map(([nid]) => _wrapEl(nid)));
+  return _wrapEl(matches[0][0]);
+}
+
+function _ensureDocumentNamedProperty(name) {
+  const doc = globalThis.document;
+  name = String(name || "");
+  if (!doc || !name || _documentNamedPropertyNames.has(name)) return;
+  // Interface members and the host's private fields live on the document too;
+  // an element name must not replace `forms`' accessor machinery or `_nid`.
+  if (Object.prototype.hasOwnProperty.call(doc, name)) return;
+  try {
+    Object.defineProperty(doc, name, {
+      get() { return _documentNamedValue(name); },
+      set(value) {
+        _documentNamedPropertyNames.delete(name);
+        Object.defineProperty(doc, name, {
+          value,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      },
+      configurable: true,
+      enumerable: false,
+    });
+    _documentNamedPropertyNames.add(name);
+  } catch (_error) {}
+}
+
+function _reconcileDocumentNamedProperty(name) {
+  if (!_documentNamedPropertyNames.has(name)) return;
+  if (_windowNamedCandidates(name).length !== 0) return;
+  const doc = globalThis.document;
+  try { delete doc[name]; } catch (_error) {}
+  _documentNamedPropertyNames.delete(name);
+}
+
+// Form named access (#1436): a form exposes its listed controls by id or name,
+// as Chrome does, so legacy `form.fldName.value` navigation keeps working.
+// Accessors are lazy: each form owns one getter per control name and resolves
+// against the live tree, so renames and removals cannot leave a stale element.
+const _formNamedPropertyNames = new WeakMap();
+const _formNamedSelector = "button,fieldset,input,object,output,select,textarea";
+
+function _formNamedMatches(form, name) {
+  if (!form || !form.isConnected) return [];
+  const ids = _domParse("query_selector_all_scoped", form._nid, _formNamedSelector) || [];
+  const matches = [];
+  for (const nid of ids) {
+    const el = _wrapEl(nid);
+    if (!el) continue;
+    if (el.id === name || el.getAttribute("name") === name) matches.push(el);
+  }
+  return matches;
+}
+
+function _formNamedValue(form, name) {
+  const matches = _formNamedMatches(form, name);
+  if (matches.length === 0) return undefined;
+  if (matches.length === 1) return matches[0];
+  const list = new RadioNodeList();
+  for (let i = 0; i < matches.length; i++) list[i] = matches[i];
+  list.length = matches.length;
+  return list;
+}
+
+function _ensureFormNamedProperties(form) {
+  if (!form || form.nodeType !== 1) return;
+  let names = _formNamedPropertyNames.get(form);
+  if (!names) { names = new Set(); _formNamedPropertyNames.set(form, names); }
+  const ids = _domParse("query_selector_all_scoped", form._nid, _formNamedSelector) || [];
+  for (const nid of ids) {
+    const el = _wrapEl(nid);
+    if (!el) continue;
+    for (const name of [el.id, el.getAttribute("name")]) {
+      if (!name || name.startsWith("_") || names.has(name)) continue;
+      if (Object.prototype.hasOwnProperty.call(form, name)) continue;
+      try {
+        Object.defineProperty(form, name, {
+          get() { return _formNamedValue(form, name); },
+          set(value) {
+            const matches = _formNamedMatches(form, name);
+            if (matches.length === 1 && "value" in matches[0]) matches[0].value = value;
+          },
+          configurable: true,
+          enumerable: false,
+        });
+        names.add(name);
+      } catch (_error) {}
+    }
+  }
+}
+
+function _reconcileFormNamedProperties(form) {
+  const names = _formNamedPropertyNames.get(form);
+  if (!names) return;
+  for (const name of [...names]) {
+    if (_formNamedMatches(form, name).length !== 0) continue;
+    try { delete form[name]; } catch (_error) {}
+    names.delete(name);
+  }
+}
+
+function _registerFormNamedTree(root) {
+  if (!root || !root.isConnected || typeof root.closest !== "function") return;
+  const form = root.closest("form");
+  if (form) _ensureFormNamedProperties(form);
+  if (root.localName === "form") _ensureFormNamedProperties(root);
+  if (typeof root.querySelectorAll === "function") {
+    for (const nested of root.querySelectorAll("form")) _ensureFormNamedProperties(nested);
+  }
+}
+
+if (typeof RadioNodeList === "undefined") {
+  globalThis.RadioNodeList = class RadioNodeList extends Array {
+    get value() {
+      for (const el of this) {
+        if (el && el.type === "radio" && el.checked) return el.value;
+      }
+      return this.length && this[0] ? (this[0].value ?? "") : "";
+    }
+    set value(v) {
+      if (this.length && this[0] && "value" in this[0]) this[0].value = v;
+    }
+    get [Symbol.toStringTag]() { return "RadioNodeList"; }
+  };
 }
 
 globalThis.DOMTokenList = DOMTokenList;

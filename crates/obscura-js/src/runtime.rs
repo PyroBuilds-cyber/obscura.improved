@@ -11169,6 +11169,45 @@ mod tests {
     }
 
     #[test]
+    fn legacy_named_access_on_document_forms_and_form_controls() {
+        let mut rt = setup_runtime(
+            r#"<html><body>
+                <form name="frmMain"><input type="hidden" name="hdLink" value="start"></form>
+                <img name="logo"><div name="not-exposed"></div>
+            </body></html>"#,
+        );
+        let result = rt
+            .evaluate(
+                r#"
+                const form = document.forms.frmMain;
+                const control = form.hdLink;
+                const before = [
+                    typeof document.frmMain, document.frmMain === form,
+                    typeof document.logo, document.logo === document.querySelector('img'),
+                    typeof document.notExposed,
+                    document.forms instanceof HTMLCollection,
+                    typeof document.forms.namedItem,
+                    document.forms[0] === form,
+                    document.forms.namedItem('frmMain') === form,
+                    control && control.value,
+                    document.forms[0].hdLink.value
+                ];
+                control.name = 'renamedField';
+                const renamed = [form.renamedField === control, form.hdLink === undefined];
+                return [before, renamed];
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!([
+                ["object", true, "object", true, "undefined", true, "function", true, true, "start", "start"],
+                [true, true]
+            ])
+        );
+    }
+
+    #[test]
     fn window_named_access_uses_native_attributes_not_page_overrides() {
         let mut rt = setup_runtime("<html><body><div id='nativeName'></div></body></html>");
         let result = rt.evaluate(r#"
@@ -17691,6 +17730,44 @@ mod tests {
             result.value.unwrap(),
             serde_json::json!([[false, 0, 150, 0], [true, 0.5, 50, 50], [false, 0, -110, 0],])
         );
+    }
+
+    #[cfg(feature = "render")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn intersection_observer_fixed_target_escapes_overflow_ancestor_clip() {
+        let dom = parse_html(
+            r#"<!doctype html><div style="overflow:hidden">
+                <button id="close" style="position:fixed;left:20px;top:20px;width:40px;height:40px">Close</button>
+            </div>"#,
+        );
+        let mut rt = ObscuraJsRuntime::new();
+        rt.set_dom(dom);
+        rt.set_viewport(800.0, 600.0);
+        rt.run_page_init();
+
+        let result = rt
+            .evaluate_for_cdp(
+                r#"
+                new Promise(resolve => {
+                    const observer = new IntersectionObserver(entries => {
+                        const entry = entries[0];
+                        observer.disconnect();
+                        resolve([
+                            entry.isIntersecting,
+                            Math.round(entry.intersectionRatio * 100) / 100,
+                            Math.round(entry.boundingClientRect.top),
+                        ]);
+                    });
+                    observer.observe(document.getElementById('close'));
+                    setTimeout(() => resolve(['timeout']), 2000);
+                })
+                "#,
+                true,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.value.unwrap(), serde_json::json!([true, 1, 20]));
     }
 
     #[cfg(feature = "render")]

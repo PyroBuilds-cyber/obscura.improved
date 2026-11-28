@@ -940,7 +940,13 @@ pub fn emit_navigation_events(
         if !net_event.intercepted {
         ctx.pending_events.push(CdpEvent {
             method: "Network.requestWillBeSent".into(),
-            params: json!({"requestId": rid, "loaderId": loader_id, "documentURL": page_url, "request": {"url": net_event.url, "method": net_event.method, "headers": net_event.headers}, "timestamp": net_event.timestamp, "wallTime": net_event.timestamp, "initiator": {"type": "other"}, "type": net_event.resource_type, "frameId": frame_id}),
+            params: json!({"requestId": rid, "loaderId": loader_id, "documentURL": page_url, "request": {"url": net_event.url, "method": net_event.method, "headers": net_event.headers, "postData": net_event.post_data, "hasPostData": net_event.post_data.is_some()}, "timestamp": net_event.timestamp, "wallTime": net_event.timestamp, "initiator": {"type": "other"}, "type": net_event.resource_type, "frameId": frame_id}),
+            session_id: es.clone(),
+        });
+        ctx.pending_events.push(CdpEvent {
+            method: "Network.requestWillBeSentExtraInfo".into(),
+            params: json!({"requestId": rid, "headers": net_event.headers,
+                "connectTiming": {"requestTime": net_event.timestamp}}),
             session_id: es.clone(),
         });
         }
@@ -981,7 +987,13 @@ pub fn emit_navigation_events(
         if Some(i) != nav_idx && !net_event.intercepted {
             ctx.pending_events.push(CdpEvent {
                 method: "Network.requestWillBeSent".into(),
-                params: json!({"requestId": rid, "loaderId": loader_id, "documentURL": page_url, "request": {"url": net_event.url, "method": net_event.method, "headers": net_event.headers}, "timestamp": net_event.timestamp, "wallTime": net_event.timestamp, "initiator": {"type": "other"}, "type": net_event.resource_type, "frameId": frame_id}),
+                params: json!({"requestId": rid, "loaderId": loader_id, "documentURL": page_url, "request": {"url": net_event.url, "method": net_event.method, "headers": net_event.headers, "postData": net_event.post_data, "hasPostData": net_event.post_data.is_some()}, "timestamp": net_event.timestamp, "wallTime": net_event.timestamp, "initiator": {"type": "other"}, "type": net_event.resource_type, "frameId": frame_id}),
+                session_id: es.clone(),
+            });
+            ctx.pending_events.push(CdpEvent {
+                method: "Network.requestWillBeSentExtraInfo".into(),
+                params: json!({"requestId": rid, "headers": net_event.headers,
+                    "connectTiming": {"requestTime": net_event.timestamp}}),
                 session_id: es.clone(),
             });
         }
@@ -1119,7 +1131,8 @@ fn fan_out_network_events(
         for index in event_start..event_end {
             let event = &ctx.pending_events[index];
             if matches!(event.method.as_str(),
-                "Network.requestWillBeSent" | "Network.responseReceived" | "Network.loadingFinished" | "Network.loadingFailed")
+                "Network.requestWillBeSent" | "Network.requestWillBeSentExtraInfo"
+                    | "Network.responseReceived" | "Network.loadingFinished" | "Network.loadingFailed")
             {
                 let copy = CdpEvent {
                     method: event.method.clone(),
@@ -1182,12 +1195,23 @@ pub(crate) fn emit_runtime_network_events(
                         "url": network_event.url,
                         "method": network_event.method,
                         "headers": network_event.headers,
+                        "postData": network_event.post_data,
+                        "hasPostData": network_event.post_data.is_some(),
                     },
                     "timestamp": network_event.timestamp,
                     "wallTime": network_event.timestamp,
                     "initiator": {"type": "script"},
                     "type": network_event.resource_type,
                     "frameId": frame_id,
+                }),
+                session_id: session_id.clone(),
+            });
+            ctx.pending_events.push(CdpEvent {
+                method: "Network.requestWillBeSentExtraInfo".into(),
+                params: json!({
+                    "requestId": request_id,
+                    "headers": network_event.headers,
+                    "connectTiming": {"requestTime": network_event.timestamp},
                 }),
                 session_id: session_id.clone(),
             });
@@ -2104,7 +2128,7 @@ mod tests {
             ("script-1", "Script", "https://example.test/app.js", 404)]
             .into_iter().map(|(id, kind, url, status)| obscura_browser::NetworkEvent {
                 request_id: if kind == "Document" { format!("{page}.1") } else { id.into() },
-                intercepted: false, url: url.into(), method: "GET".into(),
+                intercepted: false, url: url.into(), method: "GET".into(), post_data: None,
                 resource_type: kind.into(), status, headers: Default::default(),
                 response_headers: std::sync::Arc::new(Default::default()), body_size: 12, timestamp: 42.0,
                 error_text: None,
@@ -2133,10 +2157,11 @@ mod tests {
             &page, &events, WaitUntil::Load, false);
         assert_observer_network(&ctx);
         let observer = ctx.pending_events.iter().filter(|event| event.session_id.as_deref() == Some("observer-a")).collect::<Vec<_>>();
-        assert_eq!(observer.len(), 6);
+        assert_eq!(observer.len(), 8);
         assert_eq!(observer[0].params["requestId"], "loader-1");
-        assert_eq!(observer[1].params["requestId"], "loader-1");
-        assert_eq!(observer[4].params["response"]["status"], 404);
+        assert_eq!(observer[1].method, "Network.requestWillBeSentExtraInfo");
+        assert_eq!(observer[2].params["requestId"], "loader-1");
+        assert_eq!(observer[6].params["response"]["status"], 404);
     }
 
     #[test]
@@ -2146,12 +2171,12 @@ mod tests {
         let old = ctx.pending_events.remove(0);
         emit_runtime_network_events(&mut ctx, &driver, "frame-1", "https://example.test/", &page, &events);
         assert_observer_network(&ctx);
-        assert_eq!(ctx.pending_events.len(), 18);
+        assert_eq!(ctx.pending_events.len(), 24);
         // Existing queued events must not be copied with the next batch.
         ctx.pending_events.insert(0, old);
         let start = ctx.pending_events.len();
         emit_runtime_network_events(&mut ctx, &driver, "frame-1", "https://example.test/", &page, &events[1..]);
-        assert_eq!(ctx.pending_events.len() - start, 9);
+        assert_eq!(ctx.pending_events.len() - start, 12);
         assert!(ctx.pending_events[start..].iter().all(|event| event.params["requestId"] == "script-1"));
     }
 
@@ -2175,7 +2200,7 @@ mod tests {
                     let network = ctx.pending_events.iter().filter(|event|
                         event.session_id.as_deref() == Some(session) && event.method.starts_with("Network.")
                     ).collect::<Vec<_>>();
-                    assert_eq!(network.len(), if intercepted { 1 } else { 2 });
+                    assert_eq!(network.len(), if intercepted { 1 } else { 3 });
                     let failure = network.last().unwrap();
                     assert_eq!(failure.method, "Network.loadingFailed");
                     assert_eq!(failure.params["requestId"], "script-1");
@@ -2518,10 +2543,11 @@ mod tests {
             request_id: "fetch-7".into(),
             intercepted: false,
             url: "https://example.test/data.json".into(),
-            method: "GET".into(),
+            method: "POST".into(),
+            post_data: Some("hello=world".into()),
             resource_type: "Fetch".into(),
             status: 200,
-            headers: std::collections::HashMap::new(),
+            headers: std::collections::HashMap::from([("x-probe".into(), "1".into())]),
             response_headers: std::sync::Arc::new(std::collections::HashMap::from([(
                 "content-type".into(),
                 "application/json".into(),
@@ -2540,12 +2566,17 @@ mod tests {
             std::slice::from_ref(&event),
         );
 
-        assert_eq!(ctx.pending_events.len(), 3);
+        assert_eq!(ctx.pending_events.len(), 4);
         assert_eq!(ctx.pending_events[0].method, "Network.requestWillBeSent");
         assert_eq!(ctx.pending_events[0].params["loaderId"], "loader-current");
-        assert_eq!(ctx.pending_events[1].method, "Network.responseReceived");
-        assert_eq!(ctx.pending_events[1].params["loaderId"], "loader-current");
-        assert_eq!(ctx.pending_events[2].method, "Network.loadingFinished");
+        assert_eq!(ctx.pending_events[0].params["request"]["headers"]["x-probe"], "1");
+        assert_eq!(ctx.pending_events[0].params["request"]["postData"], "hello=world");
+        assert_eq!(ctx.pending_events[0].params["request"]["hasPostData"], true);
+        assert_eq!(ctx.pending_events[1].method, "Network.requestWillBeSentExtraInfo");
+        assert_eq!(ctx.pending_events[1].params["headers"]["x-probe"], "1");
+        assert_eq!(ctx.pending_events[2].method, "Network.responseReceived");
+        assert_eq!(ctx.pending_events[2].params["loaderId"], "loader-current");
+        assert_eq!(ctx.pending_events[3].method, "Network.loadingFinished");
         assert!(ctx.pending_events.iter().all(|event| {
             !matches!(
                 event.method.as_str(),
@@ -2587,10 +2618,10 @@ mod tests {
             std::slice::from_ref(&failed),
         );
         assert_eq!(ctx.pending_events.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(),
-            ["Network.requestWillBeSent", "Network.loadingFailed"]);
-        assert_eq!(ctx.pending_events[1].params["requestId"], "fetch-7");
-        assert_eq!(ctx.pending_events[1].params["errorText"], "net::ERR_ABORTED");
-        assert_eq!(ctx.pending_events[1].params["canceled"], true);
+            ["Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo", "Network.loadingFailed"]);
+        assert_eq!(ctx.pending_events[2].params["requestId"], "fetch-7");
+        assert_eq!(ctx.pending_events[2].params["errorText"], "net::ERR_ABORTED");
+        assert_eq!(ctx.pending_events[2].params["canceled"], true);
         ctx.pending_events.clear();
         emit_navigation_events(
             &mut ctx, &session_id, "frame-1", "loader-current", "https://example.test/",
@@ -2598,7 +2629,7 @@ mod tests {
         );
         assert_eq!(ctx.pending_events.iter().filter(|e| e.method.starts_with("Network."))
             .map(|e| e.method.as_str()).collect::<Vec<_>>(),
-            ["Network.requestWillBeSent", "Network.loadingFailed"]);
+            ["Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo", "Network.loadingFailed"]);
     }
 
     #[test]
@@ -2616,6 +2647,7 @@ mod tests {
             intercepted: false,
             url: url.into(),
             method: "GET".into(),
+            post_data: None,
             resource_type: kind.into(),
             status: 200,
             headers: std::collections::HashMap::new(),
@@ -2669,8 +2701,8 @@ mod tests {
         let url = "https://example.test/";
         let document = obscura_browser::NetworkEvent {
             request_id: format!("{page_id}.1"), intercepted: true,
-            url: url.into(), method: "GET".into(), resource_type: "Document".into(),
-            status: 200, headers: Default::default(),
+            url: url.into(), method: "GET".into(), post_data: None,
+            resource_type: "Document".into(), status: 200, headers: Default::default(),
             response_headers: std::sync::Arc::new(std::collections::HashMap::from([
                 ("content-type".into(), "text/html".into()),
             ])), body_size: 0, timestamp: 42.0, error_text: None,
@@ -2705,6 +2737,7 @@ mod tests {
             intercepted: false,
             url: page_url.into(),
             method: "GET".into(),
+            post_data: None,
             resource_type: "Document".into(),
             status: 200,
             headers: std::collections::HashMap::new(),

@@ -267,10 +267,14 @@ pub async fn handle(
             // a context appears. Returning "No page" here breaks the standard
             // puppeteer connect/newPage flow. If there's no session, succeed
             // silently — the next Target.attachToTarget will set things up.
-            if let Some(page_id) = session_id.as_ref()
+            // A `/devtools/page/{id}` socket never sends a sessionId; its
+            // implicit session is `page_socket_session`, while events stay
+            // sessionless because that is what the client understands.
+            let subscriber = session_id.clone().or_else(|| ctx.page_socket_session.clone());
+            if let Some(page_id) = subscriber.as_ref()
                 .and_then(|session| ctx.sessions.get(session)).cloned()
             {
-                let newly_enabled = session_id.as_ref().is_some_and(|session| {
+                let newly_enabled = subscriber.as_ref().is_some_and(|session| {
                     ctx.runtime_enabled_sessions.insert(session.clone())
                 });
                 ctx.refresh_runtime_event_collection(&page_id);

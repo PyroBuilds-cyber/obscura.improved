@@ -29,6 +29,12 @@ async fn serve() -> String {
                     let _ = socket.write_all(resp.as_bytes()).await;
                     return;
                 }
+                if req.starts_with("POST /api/probe.json") {
+                    let body = r#"{"posted":true}"#;
+                    let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    return;
+                }
                 if req.starts_with("GET /api/missing.json") {
                     let body = r#"{"error":"missing"}"#;
                     let response = format!("HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -46,7 +52,15 @@ async fn serve() -> String {
 window.__done = new Promise(function (resolve) {
   fetch("/api/start.json")
     .then(function (r) { return r.json(); })
-    .then(function (d) { document.getElementById("r").textContent = "got:" + d.value; resolve("ok"); })
+    .then(function (d) {
+      document.getElementById("r").textContent = "got:" + d.value;
+      return fetch("/api/probe.json", {
+        method: "POST",
+        headers: { "X-Probe": "1", "Content-Type": "text/plain" },
+        body: "hello=world",
+      });
+    })
+    .then(function () { resolve("ok"); })
     .catch(function (e) { resolve("err:" + e); });
 });
 </script>
@@ -229,6 +243,31 @@ async fn js_fetch_emits_network_request_and_response() {
         "Network.getResponseBody must return the script-fetched JSON"
     );
     assert_eq!(body.get("base64Encoded"), Some(&json!(false)));
+
+    // A script POST must report its request headers and body, plus the
+    // extra-info event clients use for the headers actually sent (#1246).
+    let probe = ctx
+        .pending_events
+        .iter()
+        .find(|e| {
+            e.method == "Network.requestWillBeSent"
+                && e.params["request"]["url"]
+                    .as_str()
+                    .is_some_and(|url| url.contains("/api/probe.json"))
+        })
+        .expect("POST /api/probe.json must emit requestWillBeSent");
+    assert_eq!(probe.params["request"]["headers"]["X-Probe"], "1");
+    assert_eq!(probe.params["request"]["postData"], "hello=world");
+    assert_eq!(probe.params["request"]["hasPostData"], true);
+    let probe_id = probe.params["requestId"].as_str().unwrap();
+    assert!(
+        ctx.pending_events.iter().any(|e| {
+            e.method == "Network.requestWillBeSentExtraInfo"
+                && e.params["requestId"].as_str() == Some(probe_id)
+                && e.params["headers"]["X-Probe"] == "1"
+        }),
+        "the script request must also emit requestWillBeSentExtraInfo"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

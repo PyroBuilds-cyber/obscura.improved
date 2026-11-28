@@ -61,6 +61,13 @@ pub(crate) type InterruptRoutes = Arc<std::sync::Mutex<HashMap<String, String>>>
 pub struct CdpContext {
     pub pages: Vec<Page>,
     pub sessions: HashMap<String, String>, // session_id -> page_id
+    /// The target named by a `/devtools/page/{id}` WebSocket. Chrome makes that
+    /// socket address one target, so commands sent without a sessionId apply to
+    /// it (`get_session_page(None)`). None on browser-level connections.
+    pub default_target: Option<String>,
+    /// Session key used for session-scoped state (Runtime.enable) on a
+    /// page-level socket, where the client never sends a sessionId.
+    pub page_socket_session: Option<String>,
     pub(crate) interrupt_routes: InterruptRoutes,
     /// Current document loader per page. Navigation events and later
     /// script-initiated Network events must share this id; inventing a loader
@@ -191,6 +198,8 @@ impl CdpContext {
         CdpContext {
             pages: Vec::new(),
             sessions: HashMap::new(),
+            default_target: None,
+            page_socket_session: None,
             interrupt_routes: Default::default(),
             current_loader_ids: HashMap::new(),
             nav_events_emitted: std::collections::HashSet::new(),
@@ -291,6 +300,32 @@ impl CdpContext {
             .insert(page_id.clone(), format!("loader-blank-{page_id}"));
         self.lifecycle_timestamps.insert(page_id.clone(), [Some(domains::page::timestamp()); 5]);
         Ok(page_id)
+    }
+
+    /// Create the page a `/devtools/page/{id}` socket names, keeping that id.
+    /// A fresh connection owns its pages (#449), so the id is free unless the
+    /// client asked for a malformed or duplicate one.
+    pub fn create_page_with_id(&mut self, page_id: &str) -> Result<String, String> {
+        if page_id.is_empty() {
+            return Err("page target id is empty".into());
+        }
+        if self.get_page(page_id).is_some() {
+            return Err(format!("Target already exists: {page_id}"));
+        }
+        if let Some(number) = page_id.strip_prefix("page-").and_then(|n| n.parse::<u32>().ok()) {
+            self.page_counter = self.page_counter.max(number);
+        }
+        let mut page = Page::new(page_id.to_string(), self.default_context.clone());
+        page.set_render_intent(true);
+        page.navigate_blank();
+        self.pages.push(page);
+        self.current_loader_ids
+            .insert(page_id.to_string(), format!("loader-blank-{page_id}"));
+        self.lifecycle_timestamps.insert(
+            page_id.to_string(),
+            [Some(domains::page::timestamp()); 5],
+        );
+        Ok(page_id.to_string())
     }
 
     pub fn browser_context(&self, id: &str) -> Option<&Arc<BrowserContext>> {
@@ -597,7 +632,10 @@ impl CdpContext {
     }
 
     pub fn get_session_page(&self, session_id: &Option<String>) -> Option<&Page> {
-        let page_id = session_id.as_ref().and_then(|sid| self.sessions.get(sid))?;
+        let page_id = match session_id {
+            Some(sid) => self.sessions.get(sid)?,
+            None => self.default_target.as_ref()?,
+        };
         self.get_page(page_id)
     }
 
@@ -609,10 +647,10 @@ impl CdpContext {
         // no longer needs to tear down another's isolate. Tearing them down is
         // exactly what silently destroyed a concurrent page's JS heap and
         // object handles (#872); a page resumed here now simply stays live.
-        let page_id = session_id
-            .as_ref()
-            .and_then(|sid| self.sessions.get(sid))
-            .cloned()?;
+        let page_id = match session_id {
+            Some(sid) => self.sessions.get(sid).cloned()?,
+            None => self.default_target.clone()?,
+        };
         if let Some(target) = self.pages.iter_mut().find(|p| p.id == page_id) {
             if !target.has_js() {
                 target.resume_js();

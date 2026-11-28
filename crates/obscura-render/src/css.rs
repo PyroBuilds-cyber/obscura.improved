@@ -1124,10 +1124,15 @@ fn selector_sibling_combinators(selector: &str) -> (bool, bool) {
 fn note_compound_dependencies(
     map: &mut InvalidationMap,
     compound: &str,
+    inherited_anchor: Option<RelationalSelectorKey>,
     reaches: InvalidationReaches,
     rule_order: usize,
     inside_relational: bool,
 ) {
+    // A `:has()` inside `:not()`/`:is()`/`:where()` still anchors on the
+    // element matched by the enclosing compound, so the enclosing key remains
+    // a sound filter for it (#1403).
+    let compound_anchor = relational_anchor_key(compound).or(inherited_anchor);
     if let Some(local_name) = compound_local_name(compound) {
         map.push_local_name(local_name, rule_order, reaches);
     }
@@ -1206,7 +1211,7 @@ fn note_compound_dependencies(
                         map.push_structural_invalidation(StructuralInvalidation {
                             rule_order,
                             state: name.clone(),
-                            subject_key: relational_anchor_key(compound),
+                            subject_key: compound_anchor.clone(),
                             reaches,
                             inside_relational,
                         });
@@ -1249,6 +1254,7 @@ fn note_compound_dependencies(
                                 reaches,
                                 rule_order,
                                 !inside_relational,
+                                compound_anchor.clone(),
                             );
                         }
                     }
@@ -1301,7 +1307,7 @@ fn note_compound_dependencies(
                         });
                         map.push_relational_invalidation(RelationalInvalidation {
                             rule_order,
-                            anchor_key: relational_anchor_key(compound),
+                            anchor_key: compound_anchor.clone(),
                             relative_keys,
                             anchor_reaches: reaches,
                             unkeyed_subject: unkeyed,
@@ -1318,6 +1324,7 @@ fn note_compound_dependencies(
                                 InvalidationReaches::CONSERVATIVE,
                                 rule_order,
                                 false,
+                                compound_anchor.clone(),
                             );
                         }
                     }
@@ -1326,7 +1333,7 @@ fn note_compound_dependencies(
                         map.push_structural_invalidation(StructuralInvalidation {
                             rule_order,
                             state: name,
-                            subject_key: relational_anchor_key(compound),
+                            subject_key: compound_anchor.clone(),
                             reaches,
                             inside_relational,
                         });
@@ -1341,6 +1348,7 @@ fn note_compound_dependencies(
                                     InvalidationReaches::CONSERVATIVE,
                                     rule_order,
                                     !inside_relational,
+                                    compound_anchor.clone(),
                                 );
                             }
                         }
@@ -1371,6 +1379,7 @@ fn note_compound_dependencies(
                                 InvalidationReaches::CONSERVATIVE,
                                 rule_order,
                                 !inside_relational,
+                                compound_anchor.clone(),
                             );
                         }
                     }
@@ -1395,6 +1404,7 @@ fn note_selector_dependencies(
     outer_reaches: InvalidationReaches,
     rule_order: usize,
     record_tree_siblings: bool,
+    inherited_anchor: Option<RelationalSelectorKey>,
 ) {
     if record_tree_siblings {
         let (adjacent, general) = selector_sibling_combinators(selector);
@@ -1419,6 +1429,7 @@ fn note_selector_dependencies(
         note_compound_dependencies(
             map,
             &compound,
+            inherited_anchor.clone(),
             reaches,
             rule_order,
             !record_tree_siblings,
@@ -1437,6 +1448,7 @@ fn note_selector_for_invalidation(
         InvalidationReaches::SELF,
         rule_order,
         true,
+        None,
     );
 }
 
@@ -7980,6 +7992,36 @@ mod tests {
             &tree,
             tree.get_element_by_id("other").unwrap(),
         ));
+    }
+
+    #[test]
+    fn nested_has_inherits_the_enclosing_compound_anchor_key() {
+        for selector in [
+            "#flyout:not(:has([id^=row-])) { display:none }",
+            "#flyout:is(:has([id^=row-])) { display:none }",
+            "#flyout:where(:has([id^=row-])) { display:none }",
+        ] {
+            let map = test_invalidation_map(selector);
+            let entries = map.relational_invalidations();
+            assert_eq!(entries.len(), 1, "{selector}");
+            assert_eq!(
+                entries[0].anchor_key,
+                Some(RelationalSelectorKey::Id("flyout".into())),
+                "{selector}"
+            );
+
+            let tree = obscura_dom::parse_html(
+                "<div id=flyout></div><div id=other></div>",
+            );
+            assert!(entries[0].anchor_may_match(
+                &tree,
+                tree.get_element_by_id("flyout").unwrap(),
+            ));
+            assert!(!entries[0].anchor_may_match(
+                &tree,
+                tree.get_element_by_id("other").unwrap(),
+            ));
+        }
     }
 
     #[test]

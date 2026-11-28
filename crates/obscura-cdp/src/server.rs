@@ -483,7 +483,10 @@ pub async fn start_with_serve_options_limit_and_ready_file(
         publish_ready_file(path, bound_addr)?;
     }
 
-    let (ws_tx, mut ws_rx) = mpsc::channel::<std::net::TcpStream>(MAX_PENDING_WS_HANDOFFS);
+    // The optional string is the target named by a `/devtools/page/{id}`
+    // WebSocket path (issue #680/#1562); None for `/devtools/browser`.
+    let (ws_tx, mut ws_rx) =
+        mpsc::channel::<(std::net::TcpStream, Option<String>)>(MAX_PENDING_WS_HANDOFFS);
 
     // Ctrl-C / graceful shutdown coordination.
     let shutdown_flag = Arc::new(AtomicBool::new(false));
@@ -669,11 +672,11 @@ pub async fn start_with_serve_options_limit_and_ready_file(
     // Accept loop: hand each WebSocket connection to its own OS thread so its
     // pages' isolates live on a dedicated thread.
     loop {
-        let stream = tokio::select! {
+        let handoff = tokio::select! {
             stream = ws_rx.recv() => stream,
             _ = shutdown_notify.notified() => None,
         };
-        let stream = match stream {
+        let (stream, page_target) = match handoff {
             Some(s) => s,
             None => break,
         };
@@ -714,6 +717,7 @@ pub async fn start_with_serve_options_limit_and_ready_file(
             persistence_lock.clone(),
             shutdown_notify.clone(),
             live_connections.clone(),
+            page_target,
         );
     }
 
@@ -891,6 +895,7 @@ fn run_connection(
     persistence_lock: Arc<std::sync::Mutex<()>>,
     shutdown_notify: Arc<Notify>,
     live_connections: Arc<AtomicUsize>,
+    page_target: Option<String>,
 ) {
     // Releases the slot reserved by the accept loop when the thread unwinds,
     // however it exits — clean close, error return, or panic. A plain
@@ -988,7 +993,7 @@ fn run_connection(
                 // LocalSet task can run 61 times before Tokio services I/O,
                 // starving fetch under a continuously ready page scheduler.
                 let processor = cdp_processor(
-                    msg_rx, default_context, shutdown_notify, interrupt_routes,
+                    msg_rx, default_context, shutdown_notify, interrupt_routes, page_target,
                 );
                 tokio::pin!(processor);
                 tokio::select! {
@@ -1197,7 +1202,7 @@ fn accept_dispatch(
     forwarded: Option<(std::net::IpAddr, u16)>,
     auth_token: Option<&str>,
     allowed_origins: Option<&str>,
-    ws_tx: &mpsc::Sender<std::net::TcpStream>,
+    ws_tx: &mpsc::Sender<(std::net::TcpStream, Option<String>)>,
     head: &str,
 ) -> anyhow::Result<()> {
     if let Some(refusal) = control_refusal(head, bind_ip, port, forwarded, auth_token, allowed_origins) {
@@ -1221,6 +1226,14 @@ fn accept_dispatch(
         let _ = stream.set_nonblocking(false);
         return handle_http_json_blocking(stream, port, ep, head);
     }
+    // Chrome's page-level endpoint names one target. Bind the connection to
+    // that id so commands without a sessionId reach it (the /json/list URLs
+    // have always been advertised, but the connection used to start empty).
+    let page_target = path
+        .and_then(|path| path.split('?').next())
+        .and_then(|path| path.strip_prefix("/devtools/page/"))
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+        .map(str::to_string);
     // Fall through: GET request that isn't a /json endpoint → treat as
     // WebSocket upgrade (Chromium DevTools clients issue GET with
     // Upgrade: websocket).
@@ -1232,7 +1245,7 @@ fn accept_dispatch(
     // dropped `stream` closes itself; the client will see ECONNRESET and
     // can retry.
     ws_tx
-        .try_send(stream)
+        .try_send((stream, page_target))
         .map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {
                 warn!("WS handoff channel full ({}); dropping new WebSocket connection", MAX_PENDING_WS_HANDOFFS);
@@ -1344,9 +1357,21 @@ async fn cdp_processor(
     default_context: Arc<obscura_browser::BrowserContext>,
     shutdown_notify: Arc<Notify>,
     interrupt_routes: crate::dispatch::InterruptRoutes,
+    page_target: Option<String>,
 ) {
     let mut ctx = CdpContext::new_with_shared_context(default_context);
     ctx.interrupt_routes = interrupt_routes;
+    if let Some(page_id) = page_target {
+        match ctx.create_page_with_id(&page_id) {
+            Ok(page_id) => {
+                let session = format!("{page_id}-page-socket");
+                ctx.sessions.insert(session.clone(), page_id.clone());
+                ctx.page_socket_session = Some(session);
+                ctx.default_target = Some(page_id);
+            }
+            Err(error) => warn!("page WebSocket target {page_id}: {error}"),
+        }
+    }
     let (itx, irx) = mpsc::unbounded_channel::<obscura_js::ops::InterceptedRequest>();
     ctx.intercept_tx = Some(itx);
     let mut intercept_rx: Option<mpsc::UnboundedReceiver<obscura_js::ops::InterceptedRequest>> = Some(irx);
@@ -3249,7 +3274,7 @@ mod tests {
             let (server_tx, server_rx) = tokio::sync::mpsc::unbounded_channel();
             let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel();
             let processor = tokio::task::spawn_local(super::cdp_processor(server_rx, std::sync::Arc::new(context),
-                std::sync::Arc::new(tokio::sync::Notify::new()), Default::default()));
+                std::sync::Arc::new(tokio::sync::Notify::new()), Default::default(), None));
             server_tx.send(super::ServerMessage::NewConnection { reply_tx: reply_tx.clone() }).unwrap();
             reply_rx.recv().await.unwrap();
             let send = |value: serde_json::Value| {
@@ -3628,7 +3653,7 @@ mod tests {
             stream.set_nodelay(true).unwrap();
             let context = crate::dispatch::CdpContext::new().default_context;
             super::run_connection(stream.into_std().unwrap(), context.clone(), context,
-                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server);
+                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server, None);
         });
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/devtools/browser")).await.unwrap();
         accept.await.unwrap();
@@ -3686,7 +3711,7 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let context = crate::dispatch::CdpContext::new().default_context;
             super::run_connection(stream.into_std().unwrap(), context.clone(), context,
-                Arc::new(std::sync::Mutex::new(())), Arc::new(Notify::new()), live_server);
+                Arc::new(std::sync::Mutex::new(())), Arc::new(Notify::new()), live_server, None);
         });
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/devtools/browser")).await.unwrap();
         accept.await.unwrap();
@@ -3751,7 +3776,7 @@ mod tests {
                 let (stream, _) = listener.accept().await.unwrap();
                 live_server.fetch_add(1, Ordering::AcqRel);
                 super::run_connection(stream.into_std().unwrap(), context.clone(), context.clone(),
-                    Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server.clone());
+                    Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server.clone(), None);
             }
         });
         for _ in 0..8 {
@@ -3827,7 +3852,7 @@ mod tests {
             stream.set_nodelay(true).unwrap();
             let context = crate::dispatch::CdpContext::new().default_context;
             super::run_connection(stream.into_std().unwrap(), context.clone(), context,
-                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server);
+                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server, None);
         });
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/devtools/browser")).await.unwrap();
         accept.await.unwrap();
@@ -3936,6 +3961,7 @@ mod tests {
                     default_context,
                     shutdown,
                     Default::default(),
+                    None,
                 ));
 
                 server_tx
@@ -4074,6 +4100,7 @@ mod tests {
                     default_context,
                     shutdown,
                     Default::default(),
+                    None,
                 ));
 
                 server_tx
@@ -4268,6 +4295,7 @@ mod tests {
             let context = crate::dispatch::CdpContext::new().default_context;
             let processor = tokio::task::spawn_local(super::cdp_processor(
                 server_rx, context, std::sync::Arc::new(tokio::sync::Notify::new()), Default::default(),
+                None,
             ));
             server_tx.send(super::ServerMessage::NewConnection {
                 reply_tx: reply_tx.clone(),
@@ -4365,6 +4393,7 @@ mod tests {
             let processor = tokio::task::spawn_local(cdp_processor(
                 server_rx, CdpContext::new().default_context,
                 std::sync::Arc::new(tokio::sync::Notify::new()), Default::default(),
+                None,
             ));
             server_tx.send(ServerMessage::NewConnection { reply_tx: reply_tx.clone() }).unwrap();
             reply_rx.recv().await.unwrap();
@@ -4457,6 +4486,7 @@ mod tests {
             let context = CdpContext::new().default_context;
             let processor = tokio::task::spawn_local(cdp_processor(
                 server_rx, context, std::sync::Arc::new(tokio::sync::Notify::new()), Default::default(),
+                None,
             ));
             server_tx.send(ServerMessage::NewConnection { reply_tx: reply_tx.clone() }).unwrap();
             reply_rx.recv().await.unwrap();
@@ -4549,6 +4579,7 @@ mod tests {
             let context = crate::dispatch::CdpContext::new().default_context;
             let processor = tokio::task::spawn_local(super::cdp_processor(
                 server_rx, context, std::sync::Arc::new(tokio::sync::Notify::new()), Default::default(),
+                None,
             ));
             server_tx.send(super::ServerMessage::NewConnection { reply_tx: reply_tx.clone() }).unwrap();
             reply_rx.recv().await.unwrap();

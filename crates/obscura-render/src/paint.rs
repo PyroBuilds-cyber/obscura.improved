@@ -2287,6 +2287,17 @@ impl PreparedRender {
             }
             .to_string(),
         );
+        let text_decoration = match (
+            style.underline.unwrap_or(false),
+            style.line_through.unwrap_or(false),
+        ) {
+            (false, false) => "none",
+            (true, false) => "underline",
+            (false, true) => "line-through",
+            (true, true) => "underline line-through",
+        };
+        out.insert("text-decoration", text_decoration.to_string());
+        out.insert("text-decoration-line", text_decoration.to_string());
         out.insert("font-size", css_px(style.font_size.unwrap_or(16.0)));
         out.insert(
             "font-weight",
@@ -2398,7 +2409,8 @@ impl PreparedRender {
             out.insert("height", dimension_css(style.height, "auto"));
         }
         out.insert("min-width", dimension_css(style.min_width, "auto"));
-        out.insert("min-height", dimension_css(style.min_height, "auto"));
+        // CSSOM reports Chromium's used initial value for a plain box (#771).
+        out.insert("min-height", dimension_css(style.min_height, "0px"));
         out.insert("max-width", dimension_css(style.max_width, "none"));
         out.insert("max-height", dimension_css(style.max_height, "none"));
         out.insert(
@@ -2487,7 +2499,9 @@ impl PreparedRender {
         ] {
             out.insert(name, corner_radius_css(radius));
         }
-        out.insert("outline-width", css_px(style.outline.used_width()));
+        // The computed value is the specified width (medium = 3px) even when
+        // outline-style is none; only painting uses the used width (#771).
+        out.insert("outline-width", css_px(style.outline.specified_width));
         out.insert("outline-style", style.outline.style.css_name().to_string());
         out.insert(
             "outline-color",
@@ -2495,15 +2509,23 @@ impl PreparedRender {
         );
         out.insert("outline-offset", css_px(style.outline.offset));
 
+        // Table layout is implemented as an internal flex column; that hack
+        // must not leak into CSSOM, where a table/cell reports the initial
+        // row/normal values (#771).
+        let internal_table_layout = style.is_table_box || style.is_table_cell_box;
         out.insert(
             "flex-direction",
-            match style.flex_direction.unwrap_or(taffy::FlexDirection::Row) {
-                taffy::FlexDirection::Row => "row",
-                taffy::FlexDirection::RowReverse => "row-reverse",
-                taffy::FlexDirection::Column => "column",
-                taffy::FlexDirection::ColumnReverse => "column-reverse",
-            }
-            .to_string(),
+            if internal_table_layout {
+                "row".to_string()
+            } else {
+                match style.flex_direction.unwrap_or(taffy::FlexDirection::Row) {
+                    taffy::FlexDirection::Row => "row",
+                    taffy::FlexDirection::RowReverse => "row-reverse",
+                    taffy::FlexDirection::Column => "column",
+                    taffy::FlexDirection::ColumnReverse => "column-reverse",
+                }
+                .to_string()
+            },
         );
         out.insert(
             "flex-wrap",
@@ -2516,9 +2538,13 @@ impl PreparedRender {
         );
         out.insert(
             "align-items",
-            style
-                .align_items
-                .map_or_else(|| "normal".to_string(), align_items_css),
+            if internal_table_layout {
+                "normal".to_string()
+            } else {
+                style
+                    .align_items
+                    .map_or_else(|| "normal".to_string(), align_items_css)
+            },
         );
         out.insert(
             "justify-items",
@@ -2585,6 +2611,13 @@ impl PreparedRender {
                 |(x, y)| format!("{} {}", css_number(x), css_number(y)),
             ),
         );
+        // CSS initial values the cascade does not otherwise carry into this
+        // compact snapshot. An empty string is indistinguishable from "not
+        // set" to callers, so report the computed initial instead (#771).
+        // Real values inserted above win; these only fill the gaps.
+        for &(name, value) in css_initial_values() {
+            out.entry(name).or_insert_with(|| value.to_string());
+        }
         Some(out)
     }
 
@@ -2909,6 +2942,51 @@ pub(crate) fn non_geometric_computed_style(style: &crate::LayoutStyle) -> HashMa
     out
 }
 
+fn css_initial_values() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("background-image", "none"),
+        ("background-size", "auto"),
+        ("background-position", "0% 0%"),
+        ("background-repeat", "repeat"),
+        ("font-style", "normal"),
+        ("word-spacing", "0px"),
+        ("text-decoration", "none"),
+        ("text-decoration-line", "none"),
+        ("text-indent", "0px"),
+        ("list-style-position", "outside"),
+        ("border-spacing", "0px"),
+        ("caption-side", "top"),
+        ("align-self", "auto"),
+        ("flex-grow", "0"),
+        ("flex-shrink", "1"),
+        ("flex-basis", "auto"),
+        ("grid-column", "auto"),
+        ("grid-row", "auto"),
+        ("transition-property", "all"),
+        ("transition-duration", "0s"),
+        ("animation-name", "none"),
+        ("animation-duration", "0s"),
+        ("animation-iteration-count", "1"),
+        ("animation-timing-function", "ease"),
+        ("user-select", "auto"),
+        ("box-shadow", "none"),
+        ("text-shadow", "none"),
+        ("content", "normal"),
+        ("order", "0"),
+        ("object-fit", "fill"),
+        ("resize", "none"),
+        ("appearance", "none"),
+        ("filter", "none"),
+        ("mix-blend-mode", "normal"),
+        ("direction", "ltr"),
+        ("unicode-bidi", "isolate"),
+        ("isolation", "auto"),
+        ("contain", "none"),
+        ("aspect-ratio", "auto"),
+        ("zoom", "1"),
+    ]
+}
+
 fn computed_display(style: &crate::LayoutStyle) -> &'static str {
     let active_webkit_clamp = style.webkit_box_display.is_some()
         && style.webkit_box_orient_vertical
@@ -2924,6 +3002,10 @@ fn computed_display(style: &crate::LayoutStyle) -> &'static str {
             crate::TableRowDisplay::Header => "table-header-group",
             crate::TableRowDisplay::Footer => "table-footer-group",
         }
+    } else if style.is_table_box {
+        "table"
+    } else if style.is_table_cell_box {
+        "table-cell"
     } else if active_webkit_clamp && style.webkit_box_display == Some(false) {
         "flow-root"
     } else if style.webkit_box_display == Some(false) && !active_webkit_clamp {
@@ -11972,7 +12054,10 @@ fn resolve_svg_presentation_value<'a>(
     properties: &std::collections::HashMap<String, String>,
 ) -> Option<std::borrow::Cow<'a, str>> {
     if !value.contains("var(") {
-        return Some(std::borrow::Cow::Borrowed(value));
+        return Some(normalize_svg_modern_color(
+            name,
+            std::borrow::Cow::Borrowed(value),
+        ));
     }
     let resolved = crate::css::substitute_var_value(value, properties, 0)?;
     if resolved.trim().is_empty()
@@ -11980,7 +12065,35 @@ fn resolve_svg_presentation_value<'a>(
     {
         return None;
     }
-    Some(std::borrow::Cow::Owned(resolved))
+    Some(normalize_svg_modern_color(
+        name,
+        std::borrow::Cow::Owned(resolved),
+    ))
+}
+
+/// usvg does not accept OKLab/OKLCH paint values. Resolve them at the
+/// standalone SVG boundary so modern CSS colors keep their hue and alpha
+/// instead of falling back to black (#1505).
+fn normalize_svg_modern_color<'a>(
+    name: &str,
+    value: std::borrow::Cow<'a, str>,
+) -> std::borrow::Cow<'a, str> {
+    if !matches!(
+        name,
+        "color" | "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color"
+    ) {
+        return value;
+    }
+    let prefix = value.trim().get(..6);
+    if !prefix.is_some_and(|prefix| {
+        prefix.eq_ignore_ascii_case("oklch(") || prefix.eq_ignore_ascii_case("oklab(")
+    }) {
+        return value;
+    }
+    let Some([red, green, blue, alpha]) = crate::style::parse_color(&value) else {
+        return value;
+    };
+    std::borrow::Cow::Owned(format!("#{red:02x}{green:02x}{blue:02x}{alpha:02x}"))
 }
 
 /// Detect only values whose post-substitution grammar is unambiguously
@@ -16083,7 +16196,7 @@ mod tests {
     }
 
     #[test]
-    fn outline_none_retains_width_but_does_not_change_geometry_or_computed_used_width() {
+    fn outline_none_retains_specified_width_without_changing_geometry() {
         let tree = parse_html(
             r#"<html><body style="margin:0"><div id="box" style="width:40px;height:20px;
                 outline-width:9px;outline-style:none"></div></body></html>"#,
@@ -16094,7 +16207,7 @@ mod tests {
         let rect = prepared.document_rect(id).unwrap();
         assert_eq!((rect.width, rect.height), (40.0, 20.0));
         assert_eq!(prepared.layout.styles[&id].outline.specified_width, 9.0);
-        assert_eq!(prepared.computed_style(id).unwrap()["outline-width"], "0px");
+        assert_eq!(prepared.computed_style(id).unwrap()["outline-width"], "9px");
     }
 
     #[test]

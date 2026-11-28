@@ -180,6 +180,9 @@ pub struct NetworkEvent {
     pub intercepted: bool,
     pub url: String,
     pub method: String,
+    /// Request body text, when the request carried one. CDP reports it as
+    /// `postData`/`hasPostData` on Network.requestWillBeSent (#1246).
+    pub post_data: Option<String>,
     pub resource_type: String,
     pub status: u16,
     pub headers: std::collections::HashMap<String, String>,
@@ -2921,7 +2924,7 @@ impl Page {
                         Err(error) => ("GET".into(), 0, Default::default(), 0, Some(error.to_string())),
                     };
                     self.network_events.push(NetworkEvent { request_id: id, intercepted: true,
-                        url: url.clone(), method, resource_type: "Script".into(), status,
+                        url: url.clone(), method, post_data: None, resource_type: "Script".into(), status,
                         headers: Default::default(), response_headers: Arc::new(response_headers),
                         body_size, timestamp, error_text });
                 }
@@ -3628,14 +3631,29 @@ impl Page {
         if duration_ms == 0 {
             return;
         }
-        if let Some(js) = &mut self.js {
-            Self::settle_runtime_for_duration(js, duration_ms).await;
+        let started = std::time::Instant::now();
+        // A fixed wait must retain its full wall clock, but frame documents
+        // added after load still need their realms inside that window: a page
+        // that chains iframe loads would otherwise run only the first one
+        // (#1371). Pump in short slices and advance frames between them.
+        const SLICE_MS: u64 = 25;
+        loop {
+            let elapsed = started.elapsed().as_millis() as u64;
+            let remaining = duration_ms.saturating_sub(elapsed);
+            if remaining == 0 {
+                break;
+            }
+            let slice = remaining.min(SLICE_MS);
+            let slice_started = std::time::Instant::now();
+            if let Some(js) = &mut self.js {
+                Self::settle_runtime_for_duration(js, slice).await;
+            }
+            let spent = slice_started.elapsed().as_millis() as u64;
+            if spent < slice {
+                tokio::time::sleep(std::time::Duration::from_millis(slice - spent)).await;
+            }
+            self.advance_frames().await;
         }
-        // A fixed wait must retain its full wall clock, so frames get their
-        // realms once at the end instead of being interleaved as in `settle`.
-        // Their document scripts still run; only their own deferred work is
-        // left for a later settle.
-        self.advance_frames().await;
     }
 
     /// Advance one wake-driven browser task for a continuously owned page.
@@ -4924,9 +4942,10 @@ impl Page {
                 intercepted: ev.intercepted,
                 url: ev.url,
                 method: ev.method,
+                post_data: ev.post_data,
                 resource_type: ev.resource_type,
                 status: ev.status,
-                headers: std::collections::HashMap::new(),
+                headers: ev.headers,
                 response_headers: Arc::new(ev.response_headers),
                 body_size: ev.body_size,
                 timestamp: ev.timestamp,
@@ -5298,6 +5317,7 @@ impl Page {
             intercepted: false,
             url: url.to_string(),
             method: method.to_string(),
+            post_data: None,
             resource_type: resource_type.to_string(),
             status,
             headers: std::collections::HashMap::new(),
@@ -10723,6 +10743,72 @@ mod tests {
                 .unwrap(),
             serde_json::json!(true),
             "an explicit caller settle must drive post-load script completion",
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn fixed_settle_advances_iframes_chained_after_load() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..64 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = [0u8; 2048];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..length])
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_ascii_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                let body = if path.starts_with("/child.html") {
+                    "<body>child</body>".to_string()
+                } else {
+                    "<body>root</body>".to_string()
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        let base = format!("http://{address}");
+        let mut page = import_map_test_page(
+            "chained-iframes-fixed-settle",
+            &base,
+            r#"<html><body><script>
+                window.__childLoads = 0;
+                const next = () => {
+                    if (window.__childLoads >= 12) return;
+                    const frame = document.createElement('iframe');
+                    frame.onload = () => { window.__childLoads++; setTimeout(next, 0); };
+                    frame.src = '/child.html?n=' + window.__childLoads;
+                    document.body.appendChild(frame);
+                };
+                next();
+            </script></body></html>"#,
+        );
+        page.execute_scripts().await;
+
+        page.settle_for_duration(1_200).await;
+
+        let loads = page
+            .js
+            .as_mut()
+            .unwrap()
+            .evaluate("window.__childLoads")
+            .unwrap();
+        assert!(
+            loads.as_f64().unwrap_or(0.0) >= 12.0,
+            "every chained iframe must get a realm inside the fixed wait, not just the first; loads={loads}, frames={:?}",
+            page.frame_urls()
         );
     }
 

@@ -555,6 +555,12 @@ pub enum TreeStyleMutation {
         node: NodeId,
         parent: Option<NodeId>,
     },
+    /// An element's child list was replaced wholesale (`innerHTML`, element
+    /// `textContent`). The new children are measured from the parent subtree;
+    /// unrelated branches keep their computed styles (#1400).
+    ReplaceChildren {
+        parent: NodeId,
+    },
 }
 
 /// Damage input for a retained-style rebuild. Attribute invalidation uses
@@ -1339,9 +1345,13 @@ impl DomLayout {
         for &id in nodes.iter().rev() {
             let rect = self.rects.get(&id).copied();
             let style = self.styles.get(&id);
-            if rect.is_none() && !style.is_some_and(|style| {
-                style.display_contents && style.display != crate::Display::None
-            }) {
+            let fragments = self.inline_fragments.get(&id);
+            if rect.is_none()
+                && fragments.is_none_or(|fragments| fragments.is_empty())
+                && !style.is_some_and(|style| {
+                    style.display_contents && style.display != crate::Display::None
+                })
+            {
                 continue;
             }
             let visual = |rect: Rect| {
@@ -1359,6 +1369,30 @@ impl DomLayout {
             }));
             let visual_padding = padding_rect.map(visual);
             let mut local = visual_padding;
+            // Line boxes are laid out as inline fragments, not border boxes.
+            // A block whose nowrap text overflows its own width still exposes
+            // that overflow through scrollWidth/scrollHeight (#1521).
+            if let Some(fragments) = fragments {
+                for fragment in fragments {
+                    let fragment = visual(*fragment);
+                    local = Some(local.map_or(fragment, |local| local.union(&fragment)));
+                }
+            }
+            // Word leaves retain one box per word; shaped formatting contexts
+            // retain line boxes instead. Both are needed for scroll overflow.
+            if let Some(runs) = self.text_runs.get(&id) {
+                for (run, _) in runs {
+                    let run = visual(*run);
+                    local = Some(local.map_or(run, |local| local.union(&run)));
+                }
+            }
+            #[cfg(feature = "paint")]
+            if let Some(&item_index) = self.ifc_items.get(&id) {
+                for line in self.text_engine.item_line_fragments(item_index) {
+                    let line = visual(line);
+                    local = Some(local.map_or(line, |local| local.union(&line)));
+                }
+            }
             if style.is_some_and(|style| {
                 style.overflow_scroll_container && !style.overflow_propagated_to_viewport
             }) {
@@ -3625,6 +3659,9 @@ fn add_relational_tree_invalidation(
                 candidates.insert(parent);
             }
         }
+        // Callers fall back to a full rebuild before reaching this function
+        // when the stylesheet contains relational rules.
+        TreeStyleMutation::ReplaceChildren { .. } => {}
     }
 
     for invalidation in map.relational_invalidations() {
@@ -3637,6 +3674,7 @@ fn add_relational_tree_invalidation(
                         || invalidation.structural_side_effect
                 }
                 TreeStyleMutation::Text { .. } => invalidation.text_side_effect,
+                TreeStyleMutation::ReplaceChildren { .. } => true,
             };
         if !triggered {
             continue;
@@ -3954,6 +3992,9 @@ fn empty_state_may_have_changed(
                 parent: text_parent,
                 ..
             }) => *text_parent == Some(parent),
+            RetainedStyleMutation::Tree(TreeStyleMutation::ReplaceChildren {
+                parent: replaced,
+            }) => *replaced == parent,
         })
         .count();
     // At least one relevant child untouched by this mutation batch proves the
@@ -4034,6 +4075,25 @@ fn retained_style_plan(
             has_animation_damage = true;
             continue;
         }
+        if let RetainedStyleMutation::Tree(TreeStyleMutation::ReplaceChildren { parent }) = mutation {
+            // Replacing children can add or remove style elements, but the
+            // stylesheet cache already reflects the post-mutation document.
+            // Relational selectors observe arbitrary ancestors, so retain the
+            // safe full fallback for pages that use them.
+            let map = sheet.invalidation_map();
+            if !map.relational_invalidations().is_empty()
+                || map.has_unkeyed_relational_rules()
+            {
+                return RetainedStylePlan::Full;
+            }
+            add_style_subtree(tree, *parent, &mut dirty);
+            add_style_context_chain(tree, *parent, &mut dirty);
+            add_removed_sibling_scopes(tree, map, *parent, &mut dirty);
+            add_empty_parent_scope(
+                tree, map, *parent, mutations, &mut dirty, &mut checked_empty_parents,
+            );
+            continue;
+        }
         let RetainedStyleMutation::Attribute(mutation) = mutation else {
             let RetainedStyleMutation::Tree(mutation) = mutation else {
                 unreachable!()
@@ -4109,6 +4169,9 @@ fn retained_style_plan(
                         tree, map, old_parent, mutations, &mut dirty, &mut checked_empty_parents,
                     );
                 }
+                TreeStyleMutation::ReplaceChildren { .. } => unreachable!(
+                    "replace-children mutations are handled before this match"
+                ),
                 TreeStyleMutation::Text { node, parent } => {
                     if node_is_style_text(tree, node, parent) {
                         if std::env::var_os("OBSCURA_RENDER_TIMING").is_some() {
@@ -7812,6 +7875,7 @@ fn layout_dom_once(
             );
             inline_fragments = synthesize_ordinary_inline_fragments(&mut rects, &styles, &engine);
             synthesize_row_rects(tree, &styles, &mut rects);
+            synthesize_flattened_inline_rects(tree, &mut rects, &styles, &text_runs, &engine);
         }
     }
     sync_positioned_pseudo_percentage_padding(&rects, &mut styles);
@@ -8037,6 +8101,90 @@ fn layout_dom_once(
 /// line advance. The fragment uses the selected face's grid-fitted ascent plus
 /// descent, expanded by block-axis padding and border. Those decorations
 /// protrude into the leading and never feed back into the line height.
+/// A wrapper inline that the mixed-run builder flattened has no Taffy box of
+/// its own, but CSSOM still gives it a border box: the union of its rendered
+/// content on the inline axis. Without this, a label beside an atomic inline
+/// measures 0x0 (#722).
+fn synthesize_flattened_inline_rects(
+    tree: &DomTree,
+    rects: &mut HashMap<NodeId, Rect>,
+    styles: &HashMap<NodeId, crate::LayoutStyle>,
+    text_runs: &HashMap<NodeId, Vec<(Rect, String)>>,
+    engine: &crate::inline::TextEngine,
+) {
+    let mut synthesized = Vec::new();
+    for (&id, style) in styles {
+        if !style.ignores_used_box_sizes()
+            || rects.contains_key(&id)
+            || style.position_fixed
+            || matches!(style.position, Some(taffy::Position::Absolute))
+        {
+            continue;
+        }
+        // An inline box that wraps block-level children is a containing block
+        // for their positioning, not a union of their line boxes. Synthesizing
+        // a union here would move absolutely positioned descendants (#722).
+        if rendered_children(tree, id).into_iter().any(|child| {
+            styles.get(&child).is_some_and(|child_style| {
+                child_style.display != crate::Display::Inline
+                    && child_style.display != crate::Display::None
+            })
+        }) {
+            continue;
+        }
+        let mut bounds: Option<Rect> = None;
+        let mut pending = vec![(id, 0usize)];
+        while let Some((parent, depth)) = pending.pop() {
+            if depth > 64 {
+                continue;
+            }
+            for child in rendered_children(tree, parent) {
+                if let Some(runs) = text_runs.get(&child) {
+                    for (run, _) in runs {
+                        bounds = Some(bounds.map_or(*run, |bounds| bounds.union(run)));
+                    }
+                }
+                let child_out_of_flow = styles.get(&child).is_some_and(|child_style| {
+                    child_style.position_fixed
+                        || matches!(child_style.position, Some(taffy::Position::Absolute))
+                });
+                if !child_out_of_flow {
+                    if let Some(rect) = rects.get(&child) {
+                        bounds = Some(bounds.map_or(*rect, |bounds| bounds.union(rect)));
+                    }
+                }
+                pending.push((child, depth + 1));
+            }
+        }
+        if let Some(mut bounds) = bounds {
+            // Text runs are glyph boxes centered in the line. CSSOM reports
+            // the inline box, whose top is the line box top.
+            let line_height = engine.selected_line_height(style).max(0.0);
+            let font_height = engine.inline_font_box_height(style).max(0.0);
+            let half_leading = if line_height > bounds.height {
+                (line_height - bounds.height) / 2.0
+            } else {
+                ((bounds.height - font_height) / 2.0).max(0.0)
+            };
+            bounds.y -= half_leading;
+            bounds.x -= style.padding.left + style.border.left;
+            bounds.y -= style.padding.top + style.border.top;
+            bounds.width += style.padding.left
+                + style.padding.right
+                + style.border.left
+                + style.border.right;
+            bounds.height += style.padding.top
+                + style.padding.bottom
+                + style.border.top
+                + style.border.bottom;
+            synthesized.push((id, bounds));
+        }
+    }
+    for (id, bounds) in synthesized {
+        rects.insert(id, bounds);
+    }
+}
+
 fn synthesize_ordinary_inline_fragments(
     rects: &mut HashMap<NodeId, Rect>,
     styles: &HashMap<NodeId, crate::LayoutStyle>,
@@ -9538,9 +9686,23 @@ fn apply_table_row_geometry(
                 + layout.border.top
                 + layout.border.bottom;
             // Taffy's content_size is the furthest content/child overflow in
-            // border-box coordinates (an empty padded cell reports its padding
-            // extent), so it is already the right natural border-box floor.
-            let mut natural = layout.content_size.height.max(edges);
+            // border-box coordinates, but it may omit the cell's block-end
+            // padding or border, and for mixed inline/block content it can
+            // stop at the first run. Take the deepest laid-out child instead,
+            // then add the block-end padding and border (#1448).
+            let child_bottom = taffy_tree
+                .children(cell)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|child| taffy_tree.layout(child).ok().map(|child_layout| {
+                    child_layout.location.y
+                        + child_layout.size.height
+                        + child_layout.margin.bottom
+                }))
+                .fold(0.0f32, f32::max);
+            let mut natural = (child_bottom + layout.padding.bottom + layout.border.bottom)
+                .max(layout.content_size.height + layout.border.bottom)
+                .max(edges);
             if let Some(dom_id) = id_map.get(&cell) {
                 if let Some(style) = styles.get(dom_id) {
                     if let crate::Dimension::Px(height) = style.height {
@@ -15612,6 +15774,40 @@ fn build_children_with_float_zone(
         ifc_items,
         styles,
     );
+    // A percentage width or margin on a float resolves against the containing
+    // block, not against the shrink-wrapped escape wrapper this builder puts
+    // around it. With a definite-width parent, resolve those percentages to
+    // pixels on the float box before layout (#757).
+    if let Some(float_id) = float_taffy {
+        let parent_content_width = styles.get(&parent_id).and_then(|parent| match parent.width {
+            crate::Dimension::Px(width) => Some(width.max(0.0)),
+            _ => None,
+        });
+        if let (Some(base), Some(float_style)) =
+            (parent_content_width, styles.get(&dom_children[float_idx]))
+        {
+            if let Ok(current) = taffy_tree.style(float_id) {
+                let mut resolved = current.clone();
+                let mut changed = false;
+                if let crate::Dimension::Percent(percent) = float_style.width {
+                    resolved.size.width = taffy::Dimension::length(base * percent);
+                    changed = true;
+                }
+                for (index, side) in [
+                    (3usize, &mut resolved.margin.left),
+                    (1usize, &mut resolved.margin.right),
+                ] {
+                    if let Some(fraction) = float_style.margin_percent[index] {
+                        *side = taffy::style::LengthPercentageAuto::length(base * fraction);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let _ = taffy_tree.set_style(float_id, resolved);
+                }
+            }
+        }
+    }
     // Cap an auto-width float at its widest definite-width descendant so a long
     // wrappable caption cannot inflate it to the caption's one-line max-content
     // width and starve the flow column beside it (the Wikipedia-thumbnail /
@@ -15703,6 +15899,7 @@ fn build_children_with_float_zone(
             // direct full-width sibling keeps the old containing row, since
             // that content explicitly terminates the local float zone.
             let can_escape = zone_end == dom_children.len()
+                && !parent_has_clearfix
                 && styles
                     .get(&parent_id)
                     .map(|style| !establishes_block_formatting_context(style))
@@ -15776,6 +15973,37 @@ mod tests {
     use super::*;
     use obscura_dom::tree::ShadowRootMode;
     use obscura_dom::tree_sink::parse_html;
+
+    #[test]
+    fn replace_children_plan_retains_unrelated_subtrees() {
+        let tree = parse_html(
+            "<!doctype html><style>.a{color:red}.b{color:blue}</style>\
+             <div id=host><p class=a>x</p></div><p id=other class=b>y</p>",
+        );
+        let viewport = (800.0, 600.0);
+        let sources = document_stylesheet_sources(&tree, viewport, crate::CssMediaType::Screen);
+        let mut cache = crate::StylesheetCache::default();
+        let (sheet, _) = cache.get_or_parse(&tree, &sources, viewport, crate::CssMediaType::Screen);
+        let host = tree.get_element_by_id("host").unwrap();
+        let other = tree.get_element_by_id("other").unwrap();
+
+        match retained_style_plan(
+            &tree,
+            &sheet,
+            &[RetainedStyleMutation::Tree(TreeStyleMutation::ReplaceChildren {
+                parent: host,
+            })],
+        ) {
+            RetainedStylePlan::Reuse { dirty, .. } => {
+                assert!(dirty.contains(&host), "the replaced parent must recascade");
+                assert!(
+                    !dirty.contains(&other),
+                    "an unrelated subtree must keep its computed styles"
+                );
+            }
+            RetainedStylePlan::Full => panic!("child replacement must be retainable"),
+        }
+    }
 
     #[cfg(feature = "paint")]
     #[test]

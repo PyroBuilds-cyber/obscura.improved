@@ -57,8 +57,15 @@ pub async fn handle(
         }
         "setUserAgentOverride" => {
             let ua = params.get("userAgent").and_then(|v| v.as_str()).unwrap_or("");
+            let accept_language = params
+                .get("acceptLanguage")
+                .and_then(|v| v.as_str())
+                .filter(|value| !value.is_empty());
             if let Some(page) = ctx.get_session_page(session_id) {
                 page.http_client.set_user_agent(ua).await;
+                if let Some(accept_language) = accept_language {
+                    page.http_client.set_accept_language(accept_language).await;
+                }
             }
             Ok(json!({}))
         }
@@ -162,6 +169,31 @@ mod tests {
             same_site: String::new(),
             expires: None,
         }
+    }
+
+    #[tokio::test]
+    async fn set_user_agent_override_applies_accept_language() {
+        let mut ctx = CdpContext::new();
+        let page_id = ctx.create_page();
+        let session = Some("ua-session".to_string());
+        ctx.sessions.insert(session.clone().unwrap(), page_id);
+        let page = ctx.get_session_page(&session).unwrap().http_client.clone();
+
+        handle(
+            "setUserAgentOverride",
+            &json!({"userAgent": "UA/1.0", "acceptLanguage": "de-DE,de;q=0.9"}),
+            &mut ctx,
+            &session,
+        )
+        .await
+        .expect("setUserAgentOverride must succeed");
+
+        assert_eq!(page.user_agent.read().await.as_str(), "UA/1.0");
+        assert_eq!(
+            page.accept_language.read().await.as_str(),
+            "de-DE,de;q=0.9",
+            "acceptLanguage must reach the client"
+        );
     }
 
     #[tokio::test]

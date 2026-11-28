@@ -2381,6 +2381,27 @@ impl TextEngine {
         }
     }
 
+    /// Final line boxes of one formatting context, in viewport coordinates.
+    /// CSSOM scrolling overflow includes them even though painted lines are
+    /// not DOM border boxes (#1521).
+    pub(crate) fn item_line_fragments(&self, item_index: usize) -> Vec<crate::Rect> {
+        let Some(item) = self.items.get(item_index) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (line_index, run) in item.buffer.layout_runs().enumerate() {
+            let x = item.origin.0
+                + if line_index == 0 { item.first_line_offset } else { 0.0 };
+            out.push(crate::Rect {
+                x,
+                y: item.origin.1 + run.line_top,
+                width: run.line_w,
+                height: run.line_height,
+            });
+        }
+        out
+    }
+
     pub(crate) fn has_inline_owners(&self) -> bool {
         self.items.iter().any(|item| !item.owner_boxes.is_empty())
     }
