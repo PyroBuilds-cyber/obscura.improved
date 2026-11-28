@@ -153,6 +153,9 @@ fn map_role(data: &NodeData) -> &'static str {
                     "table" => "table",
                     "row" => "row",
                     "cell" | "gridcell" => "cell",
+                    "columnheader" => "columnheader",
+                    "rowheader" => "rowheader",
+                    "option" => "option",
                     "img" => "image",
                     "dialog" => "dialog",
                     "alert" => "alert",
@@ -213,7 +216,19 @@ fn map_role(data: &NodeData) -> &'static str {
                 "li" => "listitem",
                 "table" => "table",
                 "tr" => "row",
-                "td" | "th" => "cell",
+                "td" => "cell",
+                // A header cell is only a plain cell when it has no scope; the
+                // default for <th> is a column header, and scope=row makes it a
+                // row header (issue #1520).
+                "th" => match attrs
+                    .iter()
+                    .find(|a| a.name.local.as_ref() == "scope")
+                    .map(|a| a.value.as_str())
+                {
+                    Some("row") | Some("rowgroup") => "rowheader",
+                    _ => "columnheader",
+                },
+                "option" => "option",
                 "nav" => "navigation",
                 "header" => "banner",
                 "main" => "main",
@@ -300,10 +315,16 @@ impl AccessibilityContext {
                     "head" | "script" | "style" | "template" | "noscript"
                 )
                 || (tag(&node) == "input" && input_type(&node) == "hidden");
+            // Options are laid out as display:none because the native popup is
+            // not painted, but assistive tech and CDP still expose them inside
+            // an otherwise visible <select> (issue #1520). The parent's
+            // subtree_hidden still hides them when the select itself is gone.
+            let display_none = style.display_none
+                && !matches!(tag(&node), "option" | "optgroup");
             context.visibility.insert(
                 *id,
                 Visibility {
-                    subtree_hidden: parent.subtree_hidden || hidden || style.display_none,
+                    subtree_hidden: parent.subtree_hidden || hidden || display_none,
                     visibility_hidden: style.visibility_hidden.unwrap_or(parent.visibility_hidden),
                 },
             );
@@ -542,6 +563,9 @@ fn compute_name(dom: &DomTree, node: &obscura_dom::Node, context: &Accessibility
             | "tab"
             | "cell"
             | "row"
+            | "option"
+            | "columnheader"
+            | "rowheader"
             | "LabelText"
             | "StaticText"
     ) {

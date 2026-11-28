@@ -167,3 +167,29 @@ async fn accessibility_names_and_visibility_use_the_live_cascade() {
         .iter()
         .any(|node| node["name"]["value"] == "Before"));
 }
+
+// Issue #1520: table header cells are column/row headers, not plain cells, and
+// <select> options must appear in the tree as options.
+#[tokio::test(flavor = "current_thread")]
+async fn accessibility_maps_table_headers_and_select_options() {
+    let mut ctx = setup(
+        r#"<table><tr><th>Name</th><th scope="row">Row head</th><td>Value</td></tr></table>
+        <select><option>One</option><option>Two</option></select>"#,
+    )
+    .await;
+    let tree = cdp(&mut ctx, "Accessibility.getFullAXTree", json!({})).await;
+    let nodes = tree["nodes"].as_array().unwrap();
+    for (role, name) in [
+        ("columnheader", "Name"),
+        ("rowheader", "Row head"),
+        ("cell", "Value"),
+        ("option", "One"),
+        ("option", "Two"),
+    ] {
+        assert!(
+            nodes.iter().any(|node| node["role"]["value"] == role
+                && node["name"]["value"] == name),
+            "missing {role} {name}: {tree}"
+        );
+    }
+}
