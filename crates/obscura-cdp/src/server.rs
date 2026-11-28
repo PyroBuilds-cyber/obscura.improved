@@ -1263,7 +1263,30 @@ fn handle_http_json_blocking(
             "webSocketDebuggerUrl": format!("ws://{}/devtools/page/page-1", authority),
         }]))?,
         "protocol" => {
-            serde_json::to_string_pretty(&json!({ "version": { "major": "1", "minor": "3" } }))?
+            // Chrome's /json/protocol carries the domain list; clients that
+            // discover capabilities from it saw an empty protocol (#1664).
+            serde_json::to_string_pretty(&json!({
+                "version": { "major": "1", "minor": "3" },
+                "domains": [
+                    { "domain": "Accessibility", "version": "1.3" },
+                    { "domain": "Browser", "version": "1.3" },
+                    { "domain": "DOM", "version": "1.3" },
+                    { "domain": "Emulation", "version": "1.3" },
+                    { "domain": "Fetch", "version": "1.3" },
+                    { "domain": "HeapProfiler", "version": "1.3" },
+                    { "domain": "Input", "version": "1.3" },
+                    { "domain": "IO", "version": "1.3" },
+                    { "domain": "Log", "version": "1.3" },
+                    { "domain": "Network", "version": "1.3" },
+                    { "domain": "Page", "version": "1.3" },
+                    { "domain": "Performance", "version": "1.3" },
+                    { "domain": "Profiler", "version": "1.3" },
+                    { "domain": "Runtime", "version": "1.3" },
+                    { "domain": "Security", "version": "1.3" },
+                    { "domain": "Storage", "version": "1.3" },
+                    { "domain": "Target", "version": "1.3" }
+                ]
+            }))?
         }
         _ => "{}".to_string(),
     };
