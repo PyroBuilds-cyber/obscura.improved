@@ -417,6 +417,55 @@ impl StealthHttpClient {
         // Follow up to 20 redirects (Fetch spec + the reqwest path): 0..=20 makes
         // 21 requests, so the 20th hop is followed and only the 21st fails.
         for _ in 0..=20 {
+            // Redirect hops go through the page's Fetch channel too. Both
+            // transports follow locations themselves, so this hook is the only
+            // place that can pause the next hop (#1540).
+            if !redirects.is_empty() {
+                if let Some(cbs) = callbacks {
+                    let redirect_headers = match request_headers.as_ref() {
+                        Some(headers) => headers.clone(),
+                        None => self.extra_headers.read().await.clone(),
+                    };
+                    let redirect = crate::client::RedirectRequest {
+                        url: current_url.clone(),
+                        method: method.to_string(),
+                        headers: redirect_headers,
+                        body: body.clone(),
+                        resource_type: request.resource_type,
+                    };
+                    match cbs.fire_redirect(&redirect).await {
+                        crate::client::RedirectOutcome::Continue(overrides) => {
+                            if let Some(value) = overrides.url {
+                                current_url = Url::parse(&value).map_err(|error| {
+                                    ObscuraNetError::Network(format!("Invalid redirected URL: {error}"))
+                                })?;
+                                validate_url(&current_url, self.allow_private_network)?;
+                                validate_request_mode(&request, &current_url)?;
+                            }
+                            if let Some(value) = overrides.method {
+                                method = wreq::Method::from_bytes(value.as_bytes()).map_err(|error| {
+                                    ObscuraNetError::Network(error.to_string())
+                                })?;
+                            }
+                            if let Some(headers) = overrides.headers {
+                                request_headers = Some(headers);
+                            }
+                            if let Some(value) = overrides.body {
+                                body = Some(value);
+                            }
+                        }
+                        crate::client::RedirectOutcome::Fail(reason) => {
+                            return Err(ObscuraNetError::Network(crate::client::cdp_failure_reason(&reason)));
+                        }
+                        crate::client::RedirectOutcome::Fulfill(mut response) => {
+                            if response.redirected_from.is_empty() {
+                                response.redirected_from = redirects;
+                            }
+                            return Ok(response);
+                        }
+                    }
+                }
+            }
             validate_request_mode(&request, &current_url)?;
             let mut req = self.client.request(method.clone(), current_url.as_str());
 

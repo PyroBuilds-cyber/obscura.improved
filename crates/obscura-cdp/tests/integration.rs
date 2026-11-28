@@ -46,6 +46,7 @@ integration_tests!(
     execution_context_ownership,
     execution_context_pruned_on_navigation,
     fetch_continue_navigation_overrides,
+    fetch_redirect_pause,
     file_navigation_gate,
     file_upload_integrity,
     form_submission_ownership,

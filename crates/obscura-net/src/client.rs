@@ -507,6 +507,38 @@ pub(crate) fn request_referrer(source: Option<&Url>, target: &Url) -> Option<Str
 pub type RequestCallback = Arc<dyn Fn(&RequestInfo) + Send + Sync>;
 pub type ResponseCallback = Arc<dyn Fn(&RequestInfo, &Response) + Send + Sync>;
 
+/// One redirected request, offered to the owning page before the next hop is
+/// sent. Interception needs this hook because both HTTP clients follow
+/// redirects internally; `Fetch.requestPaused` must still fire for every hop.
+#[derive(Debug, Clone)]
+pub struct RedirectRequest {
+    pub url: Url,
+    pub method: String,
+    pub headers: HashMap<String, String>,
+    pub body: Option<Vec<u8>>,
+    pub resource_type: ResourceType,
+}
+
+/// Request-local changes a redirect responder may apply to the next hop.
+#[derive(Debug, Default)]
+pub struct RedirectOverride {
+    pub url: Option<String>,
+    pub method: Option<String>,
+    pub headers: Option<HashMap<String, String>>,
+    pub body: Option<Vec<u8>>,
+}
+
+pub enum RedirectOutcome {
+    Continue(RedirectOverride),
+    Fail(String),
+    Fulfill(Response),
+}
+
+#[async_trait::async_trait]
+pub trait RedirectResponder: Send + Sync {
+    async fn respond(&self, request: &RedirectRequest) -> RedirectOutcome;
+}
+
 /// Page-scoped store for the passive on_request/on_response callbacks (issue
 /// #408). Each `Page` owns one, so a callback never fires for another page's
 /// requests and dies with its page. The HTTP client itself stays
@@ -515,6 +547,7 @@ pub type ResponseCallback = Arc<dyn Fn(&RequestInfo, &Response) + Send + Sync>;
 pub struct CallbackRegistry {
     on_request: RwLock<Vec<(u64, RequestCallback)>>,
     on_response: RwLock<Vec<(u64, ResponseCallback)>>,
+    redirect: std::sync::RwLock<Option<Arc<dyn RedirectResponder>>>,
     id_counter: std::sync::atomic::AtomicU64,
 }
 
@@ -523,7 +556,28 @@ impl CallbackRegistry {
         CallbackRegistry {
             on_request: RwLock::new(Vec::new()),
             on_response: RwLock::new(Vec::new()),
+            redirect: std::sync::RwLock::new(None),
             id_counter: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+
+    /// Install the page's redirect responder. There is one per page and it is
+    /// installed at construction, so a plain lock is enough.
+    pub fn set_redirect_responder(&self, responder: Arc<dyn RedirectResponder>) {
+        *self.redirect.write().expect("redirect responder lock") = Some(responder);
+    }
+
+    /// Offer a redirect hop to the page. A page without interception gets the
+    /// default `Continue` without any allocation.
+    pub async fn fire_redirect(&self, request: &RedirectRequest) -> RedirectOutcome {
+        let responder = self
+            .redirect
+            .read()
+            .expect("redirect responder lock")
+            .clone();
+        match responder {
+            Some(responder) => responder.respond(request).await,
+            None => RedirectOutcome::Continue(RedirectOverride::default()),
         }
     }
 
@@ -1581,6 +1635,55 @@ impl ObscuraHttpClient {
         let mut request_callback_fired = false;
 
         for _redirect_count in 0..=max_redirects {
+            // A redirect hop is a new request. Offer it to the page before
+            // validating or sending it so Fetch.requestPaused can pause the
+            // hop, not only the original URL (#1540).
+            if !redirects.is_empty() {
+                if let Some(cbs) = callbacks {
+                    let redirect_headers = match request_headers.as_ref() {
+                        Some(headers) => headers.clone(),
+                        None => self.extra_headers.read().await.clone(),
+                    };
+                    let redirect = RedirectRequest {
+                        url: current_url.clone(),
+                        method: method.to_string(),
+                        headers: redirect_headers,
+                        body: body.clone(),
+                        resource_type: request.resource_type,
+                    };
+                    match cbs.fire_redirect(&redirect).await {
+                        RedirectOutcome::Continue(overrides) => {
+                            if let Some(value) = overrides.url {
+                                current_url = Url::parse(&value).map_err(|error| {
+                                    ObscuraNetError::Network(format!("Invalid redirected URL: {error}"))
+                                })?;
+                                validate_url(&current_url, self.allow_private_network)?;
+                                validate_request_mode(&request, &current_url)?;
+                            }
+                            if let Some(value) = overrides.method {
+                                method = Method::from_bytes(value.as_bytes()).map_err(|error| {
+                                    ObscuraNetError::Network(error.to_string())
+                                })?;
+                            }
+                            if let Some(headers) = overrides.headers {
+                                request_headers = Some(headers);
+                            }
+                            if let Some(value) = overrides.body {
+                                body = Some(value);
+                            }
+                        }
+                        RedirectOutcome::Fail(reason) => {
+                            return Err(ObscuraNetError::Network(cdp_failure_reason(&reason)));
+                        }
+                        RedirectOutcome::Fulfill(mut response) => {
+                            if response.redirected_from.is_empty() {
+                                response.redirected_from = redirects;
+                            }
+                            return Ok(response);
+                        }
+                    }
+                }
+            }
             validate_request_mode(&request, &current_url)?;
             let request_info = RequestInfo {
                 url: current_url.clone(),
@@ -1883,6 +1986,19 @@ pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
         source = cause.source();
     }
     text
+}
+
+/// Convert a CDP failure reason (`Aborted`, `BlockedByClient`, ...) into the
+/// `net::ERR_*` string the page uses for a failed Fetch interception.
+pub(crate) fn cdp_failure_reason(reason: &str) -> String {
+    let mut error = String::from("net::ERR_");
+    for (index, ch) in reason.chars().enumerate() {
+        if index > 0 && ch.is_ascii_uppercase() {
+            error.push('_');
+        }
+        error.push(ch.to_ascii_uppercase());
+    }
+    error
 }
 
 // Keep a resolver's policy refusal typed through transport error wrappers.

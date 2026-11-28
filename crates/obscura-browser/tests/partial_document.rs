@@ -132,6 +132,14 @@ async fn recovered_intercepted_rewrites_preserve_document_urls_and_real_redirect
             request.resolver.send(InterceptResolution::Continue {
                 url: Some(rewritten), method: None, headers: None, body: None,
             }).ok().unwrap();
+            if path == "redirect" {
+                // A redirect hop is its own request and must pause too (#1540).
+                let hop = requests.recv().await.unwrap();
+                assert!(hop.url.ends_with("/slow"), "unexpected hop: {}", hop.url);
+                hop.resolver.send(InterceptResolution::Continue {
+                    url: None, method: None, headers: None, body: None,
+                }).ok().unwrap();
+            }
         });
         assert!(result.is_err());
         assert_eq!(page.title, "partial");

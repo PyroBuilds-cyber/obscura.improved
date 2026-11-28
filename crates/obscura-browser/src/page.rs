@@ -7,7 +7,8 @@ use obscura_js::ops::{CachedNetworkResponseBody, OriginStorage, max_live_frames,
 use obscura_js::runtime::{HistoryUpdate, ObscuraJsRuntime};
 use obscura_net::{
     CallbackRegistry, DocumentInterruption, DocumentProgress, DocumentRequest, InterruptedDocument,
-    ObscuraHttpClient, ObscuraNetError, RequestCallback, ResourceRequest, ResourceType, Response, ResponseCallback,
+    ObscuraHttpClient, ObscuraNetError, RedirectOutcome, RedirectOverride, RedirectRequest,
+    RedirectResponder, RequestCallback, ResourceRequest, ResourceType, Response, ResponseCallback,
 };
 use url::Url;
 
@@ -69,6 +70,115 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+/// Page-owned state read by the redirect responder. It mirrors the fields the
+/// existing interception path uses, without borrowing the whole `Page` from an
+/// HTTP fetch that may run while the page is temporarily removed from the CDP
+/// context during navigation.
+struct RedirectInterceptState {
+    page_id: String,
+    enabled: std::sync::atomic::AtomicBool,
+    patterns: std::sync::RwLock<Vec<String>>,
+    tx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<obscura_js::ops::InterceptedRequest>>>,
+    counter: std::sync::atomic::AtomicU64,
+}
+
+struct PageRedirectResponder {
+    state: Arc<RedirectInterceptState>,
+}
+
+fn cdp_resource_type(kind: ResourceType) -> &'static str {
+    match kind {
+        ResourceType::Document => "Document",
+        ResourceType::Script => "Script",
+        ResourceType::Stylesheet => "Stylesheet",
+        ResourceType::Image => "Image",
+        ResourceType::Font => "Font",
+        ResourceType::Xhr => "XHR",
+        ResourceType::Fetch => "Fetch",
+        ResourceType::Other => "Other",
+    }
+}
+
+#[async_trait::async_trait]
+impl RedirectResponder for PageRedirectResponder {
+    async fn respond(&self, request: &RedirectRequest) -> RedirectOutcome {
+        use obscura_js::ops::{InterceptedRequest, InterceptResolution};
+        let state = &self.state;
+        let should_pause = {
+            let patterns = state.patterns.read().expect("redirect patterns lock");
+            state.enabled.load(std::sync::atomic::Ordering::Relaxed)
+                && matches!(request.url.scheme(), "http" | "https")
+                && (patterns.is_empty()
+                    || patterns
+                        .iter()
+                        .any(|pattern| url_matches_cdp_pattern(pattern, request.url.as_str())))
+        };
+        if !should_pause {
+            return RedirectOutcome::Continue(RedirectOverride::default());
+        }
+        let Some(tx) = state.tx.lock().expect("redirect tx lock").clone() else {
+            return RedirectOutcome::Continue(RedirectOverride::default());
+        };
+        let request_id = format!(
+            "{}-redirect-{}",
+            state.page_id,
+            state.counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let (resolver, resolution) = tokio::sync::oneshot::channel();
+        let intercepted = InterceptedRequest {
+            request_id,
+            page_id: state.page_id.clone(),
+            url: request.url.to_string(),
+            method: request.method.clone(),
+            headers: request.headers.clone(),
+            resource_type: cdp_resource_type(request.resource_type).into(),
+            resolver,
+        };
+        if tx.send(intercepted).is_err() {
+            return RedirectOutcome::Continue(RedirectOverride::default());
+        }
+        match resolution.await {
+            Ok(InterceptResolution::Continue { url, method, headers, body }) => {
+                RedirectOutcome::Continue(RedirectOverride { url, method, headers, body })
+            }
+            Ok(InterceptResolution::Fulfill { status, headers: supplied, body, body_base64 }) => {
+                let bytes = if body_base64.is_empty() {
+                    body.into_bytes()
+                } else {
+                    match BASE64.decode(body_base64) {
+                        Ok(bytes) => bytes,
+                        Err(error) => return RedirectOutcome::Fail(error.to_string()),
+                    }
+                };
+                let mut response_headers = std::collections::HashMap::new();
+                for (name, value) in supplied {
+                    let name = name.to_ascii_lowercase();
+                    if name == "set-cookie" {
+                        response_headers
+                            .entry(name)
+                            .and_modify(|cookies: &mut String| {
+                                cookies.push('\n');
+                                cookies.push_str(&value);
+                            })
+                            .or_insert(value);
+                    } else {
+                        response_headers.insert(name, value);
+                    }
+                }
+                RedirectOutcome::Fulfill(Response {
+                    url: request.url.clone(),
+                    status,
+                    headers: response_headers,
+                    body: bytes,
+                    redirected_from: Vec::new(),
+                })
+            }
+            Ok(InterceptResolution::Fail { reason }) => RedirectOutcome::Fail(reason),
+            Err(_) => RedirectOutcome::Fail("Aborted".into()),
+        }
     }
 }
 
@@ -363,6 +473,7 @@ pub struct Page {
     pub intercept_block_patterns: Vec<String>,
     pub blocked_url_patterns: Vec<String>,
     intercept_tx: Option<tokio::sync::mpsc::UnboundedSender<obscura_js::ops::InterceptedRequest>>,
+    redirect_intercept: Arc<RedirectInterceptState>,
     // Scripts to execute in the page's JS context BEFORE any of the page's
     // own scripts run — the CDP `Page.addScriptToEvaluateOnNewDocument`
     // contract. Includes `Runtime.addBinding` shims so puppeteer's
@@ -1155,6 +1266,18 @@ impl Page {
             None
         };
 
+        let redirect_intercept = Arc::new(RedirectInterceptState {
+            page_id: id.clone(),
+            enabled: std::sync::atomic::AtomicBool::new(false),
+            patterns: std::sync::RwLock::new(Vec::new()),
+            tx: std::sync::Mutex::new(None),
+            counter: std::sync::atomic::AtomicU64::new(1),
+        });
+        let callbacks = Arc::new(CallbackRegistry::new());
+        callbacks.set_redirect_responder(Arc::new(PageRedirectResponder {
+            state: redirect_intercept.clone(),
+        }));
+
         Page {
             id,
             frame_id,
@@ -1205,6 +1328,7 @@ impl Page {
             intercept_block_patterns: Vec::new(),
             blocked_url_patterns: Vec::new(),
             intercept_tx: None,
+            redirect_intercept,
             preload_scripts: Vec::new(),
             runtime_events_enabled: std::cell::Cell::new(false),
             console_messages_enabled: std::cell::Cell::new(false),
@@ -1212,7 +1336,7 @@ impl Page {
             suspended_started_script_ids: Vec::new(),
             suspended_cdp_object_state: obscura_js::runtime::CdpObjectState::default(),
             suspended_console_messages: Vec::new(),
-            callbacks: Arc::new(CallbackRegistry::new()),
+            callbacks,
             #[cfg(feature = "stealth")]
             stealth_client,
         }
@@ -5759,6 +5883,11 @@ impl Page {
         tx: tokio::sync::mpsc::UnboundedSender<obscura_js::ops::InterceptedRequest>,
     ) {
         self.intercept_tx = Some(tx.clone());
+        *self
+            .redirect_intercept
+            .tx
+            .lock()
+            .expect("redirect tx lock") = Some(tx.clone());
         if let Some(js) = &self.js {
             js.set_intercept_tx(tx);
         }
@@ -5766,6 +5895,14 @@ impl Page {
 
     pub fn enable_intercept(&mut self, enabled: bool) {
         self.intercept_enabled = enabled;
+        self.redirect_intercept
+            .enabled
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .redirect_intercept
+            .patterns
+            .write()
+            .expect("redirect patterns lock") = self.intercept_block_patterns.clone();
         if let Some(js) = &self.js {
             js.set_intercept_enabled(enabled);
             js.set_intercept_url_patterns(self.intercept_block_patterns.clone());
