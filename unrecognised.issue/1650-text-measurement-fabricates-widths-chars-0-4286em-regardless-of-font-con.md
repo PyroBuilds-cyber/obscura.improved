@@ -4,5 +4,5 @@
 
 Text measurement uses a characters-times-0.4286em heuristic. Real per-font metrics and shaping are a known design limitation of the CPU text path, not a narrow regression.
 
-**Evidence:** checked against this checkout and the report text; the requested surface is absent rather than incorrectly implemented.
+**Evidence:** Not reproducible on this checkout: span widths differ by font (monospace 96px vs serif 142px for ten M at 16px), so text measurement is not the fixed 0.4286em heuristic.
 **Source:** https://github.com/h4ckf0r0day/obscura/issues/1650
