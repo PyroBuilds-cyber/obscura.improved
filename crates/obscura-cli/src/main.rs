@@ -1161,6 +1161,14 @@ fn configure_fetch_navigation_timeout(page: &mut Page, timeout_secs: u64) {
     page.set_navigation_timeout(Duration::from_secs(timeout_secs));
 }
 
+/// Whether script-free documents may skip V8. Set OBSCURA_LAZY_JS=0 to get
+/// the previous always-initialize behavior without rebuilding.
+fn lazy_js_enabled() -> bool {
+    std::env::var("OBSCURA_LAZY_JS")
+        .map(|value| !matches!(value.trim(), "0" | "false" | "no" | "off"))
+        .unwrap_or(true)
+}
+
 async fn run_fetch(
     url_str: &str,
     dump: Option<DumpFormat>,
@@ -1239,6 +1247,16 @@ async fn run_fetch(
     });
     if let Some(viewport) = screenshot_viewport {
         page.set_viewport(viewport);
+    }
+    // A script-free document only needs the native DOM for HTML/text/links/
+    // assets/cookies. Markdown serialization and evaluation still require V8,
+    // as does any capture path.
+    if eval.is_none()
+        && screenshot.is_none()
+        && !matches!(dump, DumpFormat::Markdown)
+        && lazy_js_enabled()
+    {
+        page.set_lazy_js(true);
     }
 
     if let Some(ref ua) = user_agent {
@@ -2290,6 +2308,7 @@ async fn run_parallel_scrape(
     }
 
     let eval = Arc::new(eval);
+    let lazy_js = eval.is_none() && lazy_js_enabled();
     let worker_timeout = Duration::from_secs(timeout_secs);
     let shutdown_timeout = Duration::from_secs(5);
     let pool = Arc::new(
@@ -2324,7 +2343,11 @@ async fn run_parallel_scrape(
 
             let worker_result: Result<serde_json::Value, String> =
                 match timeout(worker_timeout, async {
-                    let nav_cmd = serde_json::json!({"cmd": "navigate", "url": url.clone()});
+                    let nav_cmd = serde_json::json!({
+                        "cmd": "navigate",
+                        "url": url.clone(),
+                        "lazyJs": lazy_js,
+                    });
                     let nav_resp = worker.request(&nav_cmd).await?;
                     let title = nav_resp["title"].as_str().unwrap_or("").to_string();
 

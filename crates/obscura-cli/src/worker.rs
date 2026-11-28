@@ -13,6 +13,10 @@ enum WorkerCommand {
         url: String,
         #[serde(default, rename = "waitUntil")]
         wait_until: NavigationWaitUntil,
+        /// Skip V8 for a script-free document. Set by `scrape` only when the
+        /// caller did not supply an expression to evaluate.
+        #[serde(default, rename = "lazyJs")]
+        lazy_js: bool,
     },
     #[serde(rename = "evaluate")]
     Evaluate { expression: String },
@@ -130,7 +134,8 @@ async fn main() {
         };
 
         let resp = match cmd {
-            WorkerCommand::Navigate { url, wait_until } => {
+            WorkerCommand::Navigate { url, wait_until, lazy_js } => {
+                page.set_lazy_js(lazy_js);
                 match page.navigate_with_wait(&url, wait_until.into()).await {
                     Ok(()) => {
                         // Navigation clears the event list and records the main

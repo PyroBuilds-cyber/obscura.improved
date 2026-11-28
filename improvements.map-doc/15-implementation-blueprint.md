@@ -15,7 +15,7 @@
 
 ---
 
-## Execution status (2026-11-27)
+## Execution status (2026-11-28)
 
 | Phase | Status | Evidence |
 |---|---|---|
@@ -23,12 +23,12 @@
 | 1.1 — Render intent | **Landed, verified** | Clean A/B (current tree vs same tree minus `page.rs`), 40 real URLs, c4, 3 interleaved repeats: wall 5.198 s → 2.978 s (−42.7%), CPU 4.344 s → 2.000 s (−54.0%), peak job commit 115.1 → 92.3 MB (−19.8%), 5 processes both, 40/40 tasks, 0 errors. Local slow-resource fixture: 1.531 s → 0.028 s. Rollback: `OBSCURA_RENDER_INTENT=1`. |
 | 1.2 — Body retention | **Landed** | Cumulative 32 MiB resident budget in both Page and JS realm caches (`OBSCURA_NETWORK_BODY_BUFFER_TOTAL_BYTES`); oldest-first eviction over entries, per-body and total. Focused tests 3/3 pass. Prior worst case 128 × 2 MiB = 256 MiB per page. |
 | 1.x — Capture-gate regression coverage | **Landed, verified** | CDP `capture_gates` covers screenshot, PDF, screencast and `Network.getResponseBody`. Before the fix the three capture cases each observed 0 image requests and the budget case observed 0 evictions. After restoring eager CDP intent + fixing body-byte accounting: 4/4; MCP 58/58; full CDP 212/212; browser screenshot 3/3; JS retained-body 3/3. |
-| 1.3 — No-JS fast path | **Deferred** | `init_js` moves the DOM into the realm (`self.dom.take()`), and stylesheets resolve through `js.with_dom`; skipping the realm requires first applying style state without JS and adding `ensure_js` at every entry point. Not safe as a partial change. |
+| 1.3 — No-JS fast path | **Landed, gated** | `Page::set_lazy_js(true)` keeps a script/frame-free document in native DOM state and skips `init_js`; `fetch`/`scrape` enable it only without eval, screenshot, or Markdown. `<script>`/`<iframe>`/`<frame>` opt back in; `OBSCURA_LAZY_JS=0` restores eager init. 24 static pages, 4 interleaved rounds: c1 median 0.238 → 0.042 s (5.69×), c4 0.112 → 0.053 s (2.09×), same titles/request counts. Parity: static/scripted text, HTML, Markdown, `scrape --eval`; browser test 1/1. |
 | 1.4 — Settle policy | Not started | Requires a correctness corpus for hydration timers before changing the 150 ms quiet window. |
 | 2.3 — Connection pool | **Reverted, not justified** | Fresh-eyes HTTPS crawl (16 same-origin pages, document+CSS+JS = 48 requests, 6 interleaved rounds) at c1/c2: HEAD already reused one connection per worker (median accepts 1 at c1, 2 at c2; wall 0.358/0.275 s, CPU 0.180/0.164 s). The pooled per-navigation build matched accepts but was 13–16 ms slower and reset cookies/localStorage per URL. The earlier 12→1 A/B compared against an intermediate per-navigation rebuild, not HEAD. Pool API and per-nav rebuild removed; worker session semantics restored. |
 | 2.1/2.2, 2.4, 3–6 | Not started | Worker hardening/isolate strategy, adaptive concurrency, parser/DOM, layout/raster, serialization, storage/startup. |
 
-**Checks run:** release build with `--features render`; worker session/isolation suite 11/11; browser `isolated_copy` 1/1 and `connection_copy` 1/1; CDP capture gates 4/4; MCP capture test with `--features render` 1/1; earlier full CDP 212/212, MCP 58/58, browser screenshot 3/3 and JS retained-body 3/3. Full browser library is 209/213 under `cargo test --test-threads=1`: four cases depend on `OBSCURA_ALLOW_PRIVATE_NETWORK`/timing and pass individually; they are test-process isolation issues, not capture failures. Full `obscura-net` is 161/162 for the same reason (the custom-CA case passes alone). `cargo nextest` is not installed, so the suite is run with serial `cargo test`.
+**Checks run:** release build with `--features render`; worker session/isolation suite 11/11; browser `isolated_copy` 1/1 and `connection_copy` 1/1; CDP capture gates 4/4; MCP capture test with `--features render` 1/1; earlier full CDP 212/212, MCP 58/58, browser screenshot 3/3 and JS retained-body 3/3. Phase 1.3 also ran: release build with render, browser lazy-JS test 1/1, worker navigation 11/11, worker readiness 4/4, and fetch/scrape parity on static, scripted, HTML, Markdown and eval fixtures. Full browser library is 209/213 under `cargo test --test-threads=1`: four cases depend on `OBSCURA_ALLOW_PRIVATE_NETWORK`/timing and pass individually; they are test-process isolation issues, not capture failures. Full `obscura-net` is 161/162 for the same reason (the custom-CA case passes alone). `cargo nextest` is not installed, so the suite is run with serial `cargo test`.
 
 ---
 
@@ -72,11 +72,13 @@
 
 ### 1.3 No-JS fast path
 
-- If the document has no scripts and the caller did not request JS execution, skip V8 entirely.
-- If scripts are present but only analytics/trackers, still execute unless a `--no-js` flag is set.
+**Landed (2026-11-28), gated.** A page can opt into lazy V8 with `Page::set_lazy_js(true)`. On navigation, a document with no `<script>`, `<iframe>` or `<frame>` keeps its parsed `DomTree` in native state and never calls `init_js`; `with_dom`, title, URL, HTML/text/links/assets/cookies and network idle all work without a realm. Any script or frame opts that navigation back into the full path, so analytics pages are not silently stripped. `fetch` and `scrape` enable lazy mode only when the caller did not request `--eval` or a screenshot, and `fetch --dump markdown` stays eager because its serializer is JavaScript. `OBSCURA_LAZY_JS=0` restores eager init without rebuilding.
 
-**Expected:** 2–5 ms and several MB per static page; the single biggest local-crawl lever.
-**Gate:** DOM/text parity on the fixture corpus; explicit fallback tests.
+The native path intentionally does not fetch or apply author CSS; outputs that need style state (computed style, screenshot, Markdown) stay on the realm path. `<base href>` resolution now uses `with_dom`, so relative URLs still honour the document base without V8.
+
+**Measured:** local fixture, 24 script-free pages, 4 interleaved rounds. Concurrency 1 median wall 0.2383 → 0.0419 s (5.69×); concurrency 4 median 0.1116 → 0.0533 s (2.09×). Both returned 24/24 pages with identical titles and request counts. A single lazy c1 round hit a 1.57 s cold outlier; medians exclude it. Parity passed for static and scripted text, HTML, Markdown, and `scrape --eval`; the new browser test passes 1/1.
+
+**Gate:** DOM/text parity on the fixture corpus; explicit fallback tests. **Rollback:** `OBSCURA_LAZY_JS=0`.
 
 ### 1.4 Settle policy
 

@@ -281,6 +281,10 @@ pub struct Page {
     /// no capture is requested they only add network latency to navigation.
     /// `OBSCURA_RENDER_INTENT=1|0` overrides this for A/B and rollback.
     render_intent: bool,
+    /// Allow a script-free document to keep its DOM in native state instead
+    /// of building a V8 realm. Only the DOM/text path is valid while the realm
+    /// is absent; any `<script>` or frame opts this navigation back in.
+    lazy_js: bool,
     /// Opt-in (`OBSCURA_PHASE_TIMING=1`) phase marks for one navigation and
     /// settle. Empty and disabled by default; marks are reset per navigation.
     phase_timing: bool,
@@ -1165,6 +1169,7 @@ impl Page {
             encoding: "UTF-8".to_string(),
             content_type: String::new(),
             render_intent: false,
+            lazy_js: false,
             phase_timing: false,
             phase_marks: Vec::new(),
             document_timeline_origin: std::time::Instant::now(),
@@ -1202,6 +1207,16 @@ impl Page {
     /// need DOM/text can leave it off and skip render-resource warmups.
     pub fn set_render_intent(&mut self, wants_render: bool) {
         self.render_intent = wants_render;
+    }
+
+    /// Allow a script-free navigation to skip V8 creation. Callers must keep
+    /// this off when they will evaluate JavaScript or capture pixels.
+    pub fn set_lazy_js(&mut self, lazy: bool) {
+        self.lazy_js = lazy;
+    }
+
+    pub fn lazy_js(&self) -> bool {
+        self.lazy_js
     }
 
     /// Effective render intent. An explicit `OBSCURA_RENDER_INTENT` value wins
@@ -2053,6 +2068,17 @@ impl Page {
             .fetch_with_callbacks(url, Some(&self.callbacks))
             .await
     }
+
+    /// Drop the previous document's realm without building a replacement.
+    /// Frames hold V8 handles into the isolate, so they must go first.
+    fn discard_js_realm(&mut self) {
+        self.pending_frame_work.clear();
+        self.frames.clear();
+        self.js = None;
+        self.suspended_started_script_ids.clear();
+        self.suspended_cdp_object_state = obscura_js::runtime::CdpObjectState::default();
+    }
+
     fn init_js(&mut self) {
         let incomplete = self.dom.as_ref().is_some_and(DomTree::is_document_incomplete);
         // init_js is also the new-document path.  Only resume_js explicitly
@@ -2185,15 +2211,14 @@ impl Page {
     /// Falls back to self.url when no <base href> exists.
     fn resolve_base_url(&self) -> Option<url::Url> {
         let doc_url = self.url.as_ref()?;
-        let base_href: Option<String> = self.js.as_ref().and_then(|js| {
-            js.with_dom(|dom| match dom.query_selector("base[href]") {
+        let base_href: Option<String> = self
+            .with_dom(|dom| match dom.query_selector("base[href]") {
                 Ok(Some(nid)) => dom
                     .get_node(nid)
                     .and_then(|n| n.get_attribute("href").map(|s| s.to_string())),
                 _ => None,
             })
-            .flatten()
-        });
+            .flatten();
         match base_href {
             Some(href) => doc_url.join(&href).ok(),
             None => Some(doc_url.clone()),
@@ -4032,11 +4057,32 @@ impl Page {
 
         self.url = Some(if response.redirected_from.is_empty() { url.clone() } else { response.url.clone() });
         self.referrer = referrer.to_string();
+        // A document with no scripts or frames cannot run author code during
+        // navigation. When the caller has not asked for JS, keep the parsed
+        // DOM native and skip V8 setup entirely. Scripts and frames still opt
+        // the navigation back into the full realm path.
+        let document_needs_js = dom
+            .query_selector("script")
+            .ok()
+            .flatten()
+            .is_some()
+            || dom.query_selector("iframe").ok().flatten().is_some()
+            || dom.query_selector("frame").ok().flatten().is_some();
+        let run_js = !self.lazy_js || document_needs_js;
         self.dom = Some(dom);
         self.phase_mark("parse");
-        self.init_js();
-        self.phase_mark("js_init");
-        let author_stylesheets = self.fetch_stylesheets().await;
+        if run_js {
+            self.init_js();
+            self.phase_mark("js_init");
+        } else {
+            self.discard_js_realm();
+            self.phase_mark("js_skipped");
+        }
+        let author_stylesheets = if run_js {
+            self.fetch_stylesheets().await
+        } else {
+            Vec::new()
+        };
 
         // Install fetched CSS in native DOM state. Cross-origin bytes must not
         // become observable through a synthetic style element or page global.
@@ -4101,7 +4147,7 @@ impl Page {
         // bounded: navigation should not wait indefinitely for decorative
         // resources.
         #[cfg(feature = "render")]
-        if self.render_intent() {
+        if run_js && self.render_intent() {
             let warmup_ms = std::env::var("OBSCURA_RENDER_RESOURCE_WARMUP_MS")
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
@@ -4123,7 +4169,7 @@ impl Page {
         self.phase_mark("scripts");
 
         #[cfg(feature = "render")]
-        if self.render_intent() {
+        if run_js && self.render_intent() {
             // Page scripts and their bounded post-script event-loop pass can
             // create responsive images, inline styles, and @font-face rules
             // that did not exist during the parser warmup above. Discover them
@@ -7987,6 +8033,65 @@ mod tests {
         tokio::spawn(serve(listener_a, first));
         tokio::spawn(serve(listener_b, first));
         (format!("http://{addr_a}"), format!("http://{addr_b}"))
+    }
+
+    async fn spawn_static_document(body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lazy_js_keeps_native_dom_and_opts_scripts_back_in() {
+        std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+        let context = Arc::new(BrowserContext::with_storage_and_network(
+            "lazy-js".into(),
+            None,
+            false,
+            None,
+            None,
+            true,
+        ));
+        let mut page = Page::new("lazy-js".into(), context);
+        page.set_lazy_js(true);
+
+        let static_url = spawn_static_document(
+            "<html><head><title>Static</title></head><body><p id=\"copy\">hello</p></body></html>",
+        )
+        .await;
+        page.navigate(&static_url).await.unwrap();
+        assert!(!page.has_js(), "script-free document must not start V8");
+        assert_eq!(page.title, "Static");
+        let text = page
+            .with_dom(|dom| {
+                dom.query_selector("#copy")
+                    .ok()
+                    .flatten()
+                    .map(|id| dom.text_content(id))
+            })
+            .flatten()
+            .unwrap();
+        assert_eq!(text, "hello");
+
+        let scripted_url = spawn_static_document(
+            "<html><head><title>Static</title></head><body><script>document.title='Scripted'</script></body></html>",
+        )
+        .await;
+        page.navigate(&scripted_url).await.unwrap();
+        assert!(page.has_js(), "a script must opt the navigation back into V8");
+        assert_eq!(page.title, "Scripted");
     }
 
     fn storage_page(name: &str, context: std::sync::Arc<crate::BrowserContext>) -> super::Page {

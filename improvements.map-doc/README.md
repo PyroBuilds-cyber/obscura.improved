@@ -1,7 +1,7 @@
 # Obscura Improvements Map — to the engineering limit and the physics behind it
 
 > **Status:** research, design and execution dossier, 2026-11-27. Landed changes and measurements are tracked in [15-implementation-blueprint.md](15-implementation-blueprint.md).
-> **Subject:** the Obscura headless browser at commit `58e14c2` plus the uncommitted performance work already in the tree.
+> **Subject:** the Obscura headless browser at commit `d569c60` plus the Phase 1.3 lazy-JS work in this tree.
 > **Machine:** HP Victus 15, AMD Ryzen 5 8645HS (6 cores / 12 threads, Zen 4, 4.3 GHz boost, 6 MiB L2, 16 MiB L3), 16 GB DDR5-5600, Radeon 760M + RTX 4050 Laptop, Windows 11 x86-64.
 
 ---
