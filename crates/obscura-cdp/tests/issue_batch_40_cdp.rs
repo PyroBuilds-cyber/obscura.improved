@@ -1,0 +1,104 @@
+//! Regressions for the 40-issue batch: NodeList subtype (#1539),
+//! throwOnSideEffect (#1666), Profiler errors (#1527) and the /json/protocol
+//! domain list (#1664).
+
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+type Ws = tokio_tungstenite::WebSocketStream<
+    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+>;
+
+async fn call(ws: &mut Ws, id: u64, method: &str, params: Value,
+    session: Option<&str>) -> Value {
+    let mut command = json!({"id":id, "method":method, "params":params});
+    if let Some(session) = session { command["sessionId"] = json!(session); }
+    ws.send(Message::Text(command.to_string().into())).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, ws.next()).await
+            .unwrap_or_else(|_| panic!("timeout waiting for {method}"))
+            .expect("connection closed").unwrap();
+        let Message::Text(text) = frame else { continue };
+        let reply: Value = serde_json::from_str(&text).unwrap();
+        if reply["id"].as_u64() == Some(id) { return reply; }
+    }
+}
+
+async fn evaluate(ws: &mut Ws, id: u64, expression: &str, session: &str,
+    extra: Value) -> Value {
+    let mut params = json!({"expression":expression, "returnByValue":true});
+    if let Value::Object(extra) = extra {
+        for (key, value) in extra { params[key.as_str()] = value; }
+    }
+    call(ws, id, "Runtime.evaluate", params, Some(session)).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn issue_batch_40_cdp_regressions() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    tokio::task::LocalSet::new().run_until(async {
+        tokio::task::spawn_local(async move {
+            obscura_cdp::server::start_with_host_and_security(
+                port, "127.0.0.1", None, false, None, false, None).await.unwrap();
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (mut ws, _) = loop {
+            match connect_async(format!("ws://127.0.0.1:{port}/devtools/browser")).await {
+                Ok(connection) => break connection,
+                Err(error) => {
+                    assert!(tokio::time::Instant::now() < deadline, "server did not start: {error}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+
+        let created = call(&mut ws, 1, "Target.createTarget", json!({"url":"about:blank"}), None).await;
+        let target = created["result"]["targetId"].as_str().unwrap();
+        let session = format!("{target}-session");
+
+        let list = evaluate(&mut ws, 2,
+            "document.body.innerHTML='<a>one</a><a>two</a>'; document.querySelectorAll('a')",
+            &session, json!({"returnByValue":false})).await;
+        assert_eq!(list["result"]["result"]["subtype"], "array", "{list}");
+
+        let side_effect = evaluate(&mut ws, 3,
+            "globalThis.__sideEffectRan = 1; 42", &session,
+            json!({"throwOnSideEffect":true})).await;
+        assert!(side_effect.get("error").is_some(), "{side_effect}");
+        let ran = evaluate(&mut ws, 4,
+            "typeof globalThis.__sideEffectRan", &session, json!({})).await;
+        assert_eq!(ran["result"]["result"]["value"], "undefined", "{ran}");
+
+        let profiler = call(&mut ws, 5, "Profiler.start", json!({}), Some(&session)).await;
+        assert!(profiler.get("error").is_some(), "{profiler}");
+
+        let mut http = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request = format!(
+            "GET /json/protocol HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        http.write_all(request.as_bytes()).await.unwrap();
+        // The control plane closes a `Connection: close` response abruptly on
+        // Windows; keep the bytes read before the reset.
+        let mut response = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            match http.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => response.extend_from_slice(&buffer[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
+                Err(error) => panic!("protocol read failed: {error}"),
+            }
+        }
+        let response = String::from_utf8_lossy(&response);
+        assert!(response.contains("\"domains\""), "{response}");
+        assert!(response.contains("\"Runtime\""), "{response}");
+    }).await;
+}
