@@ -2,7 +2,7 @@
 
 Every external source consulted for this map, with the claim it supports and the strength of evidence it provides. `verified` = measured in a controlled study or normative specification; `supported` = peer-reviewed mechanism or production system report; `inference` = extrapolation to Obscura; `hypothesis` = untested.
 
-Generated `2026-11-28T00:21:15+00:00` from `_live/events.ndjson`.
+Generated `2026-11-28T00:32:00+00:00` from `_live/events.ndjson`.
 
 | # | topic | claim | evidence | type | source |
 |---|---|---|---|---|---|
@@ -38,3 +38,4 @@ Generated `2026-11-28T00:21:15+00:00` from `_live/events.ndjson`.
 | ev-00043 | ['connection-pool', 'https', 'crawl', 'benchmark'] | Against true HEAD, sharing a reqwest connection pool across per-navigation contexts removes no TCP accepts and no measurable wall/CPU; HEAD already reuses one connection per worker. | `verified` | measurement | - |
 | ev-00045 | ['connection-pool', 'https', 'crawl', 'benchmark'] | The clean rerun confirms the pool adds no accepts or wall/CPU gain over HEAD; per-navigation context rebuilding is the only reason a pool appeared to help. | `verified` | measurement | - |
 | ev-00047 | ['lazy-js', 'benchmark', 'phase-1.3'] | Skipping V8 for script-free acquisition pages removes most of the fixed per-page local cost while preserving text/DOM output. | `verified` | measurement | - |
+| ev-00048 | ['lazy-js', 'rss', 'cpu', 'phase-1.3'] | The lazy path cuts both CPU and memory, not just wall time; the gain scales with worker count because each skipped realm avoids a per-worker V8 heap. | `verified` | measurement | - |

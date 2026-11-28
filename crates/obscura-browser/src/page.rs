@@ -2069,6 +2069,27 @@ impl Page {
             .await
     }
 
+    /// A document needs V8 if it can run author code or schedule navigation:
+    /// scripts, child frames, or a `<meta http-equiv="refresh">`. The refresh
+    /// scan is attribute-based and case-insensitive because the selector engine
+    /// does not implement CSS's case-insensitive attribute flag.
+    fn document_requires_js(dom: &DomTree) -> bool {
+        if dom.query_selector("script").ok().flatten().is_some()
+            || dom.query_selector("iframe").ok().flatten().is_some()
+            || dom.query_selector("frame").ok().flatten().is_some()
+        {
+            return true;
+        }
+        dom.query_selector_all("meta")
+            .unwrap_or_default()
+            .into_iter()
+            .any(|id| {
+                dom.get_node(id)
+                    .and_then(|node| node.get_attribute("http-equiv").map(str::to_string))
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("refresh"))
+            })
+    }
+
     /// Drop the previous document's realm without building a replacement.
     /// Frames hold V8 handles into the isolate, so they must go first.
     fn discard_js_realm(&mut self) {
@@ -4057,17 +4078,11 @@ impl Page {
 
         self.url = Some(if response.redirected_from.is_empty() { url.clone() } else { response.url.clone() });
         self.referrer = referrer.to_string();
-        // A document with no scripts or frames cannot run author code during
-        // navigation. When the caller has not asked for JS, keep the parsed
-        // DOM native and skip V8 setup entirely. Scripts and frames still opt
-        // the navigation back into the full realm path.
-        let document_needs_js = dom
-            .query_selector("script")
-            .ok()
-            .flatten()
-            .is_some()
-            || dom.query_selector("iframe").ok().flatten().is_some()
-            || dom.query_selector("frame").ok().flatten().is_some();
+        // A document with no scripts, frames or refresh directive cannot run
+        // author code or schedule a navigation. When the caller has not asked
+        // for JS, keep the parsed DOM native and skip V8 setup entirely. Any
+        // of those features opts the navigation back into the realm path.
+        let document_needs_js = Self::document_requires_js(&dom);
         let run_js = !self.lazy_js || document_needs_js;
         self.dom = Some(dom);
         self.phase_mark("parse");
@@ -8053,6 +8068,33 @@ mod tests {
         format!("http://{addr}")
     }
 
+    async fn spawn_meta_refresh_document() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            for _ in 0..4 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let request = String::from_utf8_lossy(&buf);
+                let body = if request.starts_with("GET /next") {
+                    "<html><head><title>Next</title></head><body><p>next page</p></body></html>"
+                } else {
+                    "<html><head><title>Refresh</title><meta http-equiv=\"Refresh\" content=\"0; url=/next\"></head><body><p>refresh page</p></body></html>"
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn lazy_js_keeps_native_dom_and_opts_scripts_back_in() {
         std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
@@ -8092,6 +8134,49 @@ mod tests {
         page.navigate(&scripted_url).await.unwrap();
         assert!(page.has_js(), "a script must opt the navigation back into V8");
         assert_eq!(page.title, "Scripted");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lazy_js_and_eager_agree_on_meta_refresh_documents() {
+        std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+        let context = Arc::new(BrowserContext::with_storage_and_network(
+            "lazy-meta-refresh".into(),
+            None,
+            false,
+            None,
+            None,
+            true,
+        ));
+        let mut lazy = Page::new("lazy-meta-refresh".into(), context);
+        lazy.set_lazy_js(true);
+        let mut eager = Page::new("eager-meta-refresh".into(), Arc::new(BrowserContext::with_storage_and_network(
+            "eager-meta-refresh".into(),
+            None,
+            false,
+            None,
+            None,
+            true,
+        )));
+
+        let lazy_url = spawn_meta_refresh_document().await;
+        let eager_url = spawn_meta_refresh_document().await;
+        lazy.navigate(&lazy_url).await.unwrap();
+        eager.navigate(&eager_url).await.unwrap();
+
+        assert!(lazy.has_js(), "meta refresh must opt the navigation back into V8");
+        assert!(eager.has_js());
+        assert_eq!(lazy.title, eager.title);
+        let body = |page: &Page| {
+            page.with_dom(|dom| {
+                dom.query_selector("body")
+                    .ok()
+                    .flatten()
+                    .map(|id| dom.text_content(id))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+        };
+        assert_eq!(body(&lazy), body(&eager));
     }
 
     fn storage_page(name: &str, context: std::sync::Arc<crate::BrowserContext>) -> super::Page {
