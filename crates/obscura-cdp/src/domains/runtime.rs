@@ -306,6 +306,15 @@ pub async fn handle(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
 
+            // Running the expression and reporting success is the opposite of
+            // what the flag asks for: a caller uses it to probe a snippet without
+            // letting it mutate the page (#1666). Refuse instead of executing.
+            if params.get("throwOnSideEffect").and_then(|v| v.as_bool()) == Some(true) {
+                return Err(
+                    "Runtime.evaluate throwOnSideEffect is not supported by Obscura".to_string()
+                );
+            }
+
             let (frame_id, context_id) = validate_context(params, "contextId", ctx, session_id, "evaluate")?;
 
             let await_promise = params
