@@ -84,8 +84,7 @@ fn request_serializes_a_formdata_body_with_its_boundary() {
     assert!(value.contains("multipart/form-data; boundary="), "{value}");
 }
 
-#[test]
-fn send_beacon_posts_the_payload() {
+fn capture_beacon(expression: impl FnOnce(std::net::SocketAddr) -> String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind beacon listener");
     listener.set_nonblocking(true).expect("nonblocking listener");
     let address = listener.local_addr().expect("listener address");
@@ -115,18 +114,37 @@ fn send_beacon_posts_the_payload() {
         }
     });
 
-    let expression = format!(
-        "(async()=>{{navigator.sendBeacon('http://{address}/collect', new URLSearchParams('k=v'));await new Promise(r=>setTimeout(r,400));return 'sent'}})()"
-    );
+    let expression = expression(address);
     let value = eval_stdout("<p>beacon</p>", &expression);
     assert_eq!(value, "sent");
-    let request = receiver.join().expect("beacon thread");
+    receiver.join().expect("beacon thread")
+}
+
+#[test]
+fn send_beacon_posts_the_payload() {
+    let request = capture_beacon(|address| format!(
+        "(async()=>{{navigator.sendBeacon('http://{address}/collect', new URLSearchParams('k=v'));await new Promise(r=>setTimeout(r,400));return 'sent'}})()"
+    ));
     assert!(request.starts_with("POST /collect"), "{request}");
     assert!(
         request.to_ascii_lowercase().contains("application/x-www-form-urlencoded"),
         "{request}"
     );
     assert!(request.contains("k=v"), "{request}");
+}
+
+#[test]
+fn send_beacon_posts_a_multipart_formdata_body() {
+    let request = capture_beacon(|address| format!(
+        "(async()=>{{var f=new FormData();f.append('k','v');navigator.sendBeacon('http://{address}/collect', f);await new Promise(r=>setTimeout(r,400));return 'sent'}})()"
+    ));
+    assert!(request.starts_with("POST /collect"), "{request}");
+    assert!(
+        request.to_ascii_lowercase().contains("multipart/form-data; boundary="),
+        "{request}"
+    );
+    assert!(request.contains("name=\"k\""), "{request}");
+    assert!(request.contains("v"), "{request}");
 }
 
 #[test]

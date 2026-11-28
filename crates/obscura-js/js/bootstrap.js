@@ -8596,20 +8596,49 @@ globalThis.navigator = {
       target = new URL(String(url), (typeof document !== 'undefined' && document.baseURI) || 'http://localhost/');
     } catch (e) { return false; }
     if (target.protocol !== 'http:' && target.protocol !== 'https:') return false;
-    let body = data == null ? new Uint8Array(0) : data;
+    // Serialize once. Passing the original FormData to _fetch would build a
+    // second multipart body with a different boundary and pay O(2n) (#1581).
+    let body;
+    let contentType = null;
     let size = 0;
     try {
-      if (typeof body === 'string') size = new TextEncoder().encode(body).byteLength;
-      else if (typeof Blob !== 'undefined' && body instanceof Blob) size = body.size;
-      else if (body instanceof URLSearchParams) size = new TextEncoder().encode(body.toString()).byteLength;
-      else if (body instanceof FormData) size = _formDataToMultipart(body).body.byteLength;
-      else if (body instanceof ArrayBuffer) size = body.byteLength;
-      else if (ArrayBuffer.isView(body)) size = body.byteLength;
+      if (data == null) {
+        body = new Uint8Array(0);
+      } else if (typeof data === 'string') {
+        body = new TextEncoder().encode(data);
+        size = body.byteLength;
+        contentType = 'text/plain;charset=UTF-8';
+      } else if (typeof Blob !== 'undefined' && data instanceof Blob) {
+        body = data;
+        size = data.size;
+        contentType = data.type || null;
+      } else if (data instanceof URLSearchParams) {
+        body = new TextEncoder().encode(data.toString());
+        size = body.byteLength;
+        contentType = 'application/x-www-form-urlencoded;charset=UTF-8';
+      } else if (data instanceof FormData) {
+        const multipart = _formDataToMultipart(data);
+        body = multipart.body;
+        size = body.byteLength;
+        contentType = 'multipart/form-data; boundary=' + multipart.boundary;
+      } else if (data instanceof ArrayBuffer) {
+        body = data;
+        size = data.byteLength;
+      } else if (ArrayBuffer.isView(data)) {
+        body = data;
+        size = data.byteLength;
+      } else {
+        body = new TextEncoder().encode(String(data));
+        size = body.byteLength;
+        contentType = 'text/plain;charset=UTF-8';
+      }
     } catch (e) { return false; }
     // Chrome refuses a payload over 64 KiB rather than truncating it.
     if (size > 65536) return false;
     try {
-      _fetch(target.href, { method: 'POST', body, keepalive: true }).catch(() => {});
+      const init = { method: 'POST', body, keepalive: true };
+      if (contentType) init.headers = { 'Content-Type': contentType };
+      _fetch(target.href, init).catch(() => {});
     } catch (e) { return false; }
     return true;
   },
