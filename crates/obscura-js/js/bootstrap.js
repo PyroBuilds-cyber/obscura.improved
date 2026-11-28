@@ -8552,7 +8552,10 @@ globalThis.navigator = {
     // Chrome defaults privacy-sensitive permissions to "prompt", not "granted";
     // returning "granted" for camera/microphone is a bot tell.
     if (n === 'notifications') return Promise.resolve({state: (globalThis.Notification && Notification.permission === 'granted') ? 'granted' : 'prompt', onchange: null});
-    if (n === 'geolocation' || n === 'camera' || n === 'microphone' || n === 'midi') return Promise.resolve({state: 'prompt', onchange: null});
+    // The geolocation shim always supplies coordinates, so reporting "prompt"
+    // while getCurrentPosition() succeeds is a fingerprinting tell (#1207).
+    if (n === 'geolocation') return Promise.resolve({state: 'granted', onchange: null});
+    if (n === 'camera' || n === 'microphone' || n === 'midi') return Promise.resolve({state: 'prompt', onchange: null});
     return Promise.resolve({state: 'granted', onchange: null});
   } },
   getBattery() { return Promise.resolve({ charging: _fp('batteryCharging'), chargingTime: _fp('batteryCharging') ? 0 : Infinity, dischargingTime: _fp('batteryCharging') ? Infinity : Math.floor(3600 + _fpRand(250) * 7200), level: _fp('batteryLevel'), addEventListener(){} }); },
