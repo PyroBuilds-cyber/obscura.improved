@@ -16717,6 +16717,63 @@ mod tests {
     }
 
     #[cfg(feature = "render")]
+    #[test]
+    fn paint_only_writes_retain_untransformed_cssom_box_metrics() {
+        let mut rt = ObscuraJsRuntime::new();
+        rt.set_dom(parse_html(
+            r#"<html style="margin:0"><body style="margin:0">
+                <div id="box" style="width:40px;height:20px"></div>
+            </body></html>"#,
+        ));
+        rt.set_viewport(200.0, 100.0);
+        rt.run_page_init();
+        assert_eq!(
+            rt.evaluate("document.getElementById('box').offsetWidth")
+                .unwrap()
+                .as_f64(),
+            Some(40.0),
+            "establish a prepared render before testing retained paint damage"
+        );
+
+        for (property, value) in [
+            ("opacity", "0.5"),
+            ("color", "rgb(1,2,3)"),
+            ("backgroundColor", "red"),
+        ] {
+            rt.evaluate(&format!(
+                "document.getElementById('box').style.{property}='{value}'"
+            ))
+            .unwrap();
+            let pending = rt.state.borrow();
+            assert!(
+                !pending.pending_style_mutations.is_empty(),
+                "paint-only write must queue before a read: {property}; {:?}",
+                pending.pending_style_mutations
+            );
+            drop(pending);
+            let values = rt
+                .evaluate(
+                    "(() => { const box = document.getElementById('box'); return [box.offsetWidth, box.clientWidth]; })()",
+                )
+                .unwrap();
+            assert_eq!(values[0].as_f64(), Some(40.0), "offsetWidth after {property}");
+            assert_eq!(values[1].as_f64(), Some(40.0), "clientWidth after {property}");
+            assert!(
+                !rt.state.borrow().pending_style_mutations.is_empty(),
+                "paint-only write must stay pending until a visual read: {property}"
+            );
+        }
+
+        assert_eq!(
+            rt.evaluate("document.getElementById('box').getBoundingClientRect().width")
+                .unwrap()
+                .as_f64(),
+            Some(40.0)
+        );
+        assert!(rt.state.borrow().pending_style_mutations.is_empty());
+    }
+
+    #[cfg(feature = "render")]
     #[tokio::test(flavor = "current_thread")]
     async fn autocomplete_attribute_retains_prepared_render_until_geometry_flush() {
         let dom = parse_html(

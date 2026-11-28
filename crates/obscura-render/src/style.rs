@@ -514,12 +514,63 @@ pub(crate) fn split_declarations(css: &str) -> Vec<&str> {
 }
 
 /// Whether an inline-style edit can leave CSSOM View's untransformed box
-/// metrics intact. This is deliberately narrower than "paint only": callers
-/// use it only for `client*`/`offset*`, while transformed visual rectangles
-/// still force an exact render. Comparing every other declaration in source
-/// order keeps shorthands, custom properties, priorities, and duplicate
-/// declarations conservative without maintaining a second CSS cascade.
+/// metrics intact. Callers use it only for `client*`/`offset*`; transformed or
+/// otherwise visual rectangles still force an exact render. Comparing every
+/// other declaration in source order keeps shorthands, custom properties,
+/// priorities, and duplicate declarations conservative without maintaining a
+/// second CSS cascade.
 pub fn inline_style_change_preserves_box_metrics(old: Option<&str>, new: Option<&str>) -> bool {
+    // Declarations that cannot change a box's used width/height. Keep this
+    // list conservative: a property that can affect scrollbar presence,
+    // generated content, or text shaping must stay out. `outline` is safe
+    // because it never participates in layout; the border shorthands do and
+    // are deliberately absent.
+    const BOX_METRIC_NEUTRAL: &[&str] = &[
+        "accent-color",
+        "background",
+        "background-attachment",
+        "background-clip",
+        "background-color",
+        "background-image",
+        "background-origin",
+        "background-position",
+        "background-repeat",
+        "background-size",
+        "backdrop-filter",
+        "-webkit-backdrop-filter",
+        "box-shadow",
+        "caret-color",
+        "clip-path",
+        "color",
+        "cursor",
+        "filter",
+        "-webkit-filter",
+        "mask",
+        "mask-image",
+        "mix-blend-mode",
+        "opacity",
+        "outline",
+        "outline-color",
+        "outline-offset",
+        "outline-style",
+        "outline-width",
+        "pointer-events",
+        "text-decoration",
+        "text-decoration-color",
+        "text-decoration-line",
+        "text-decoration-style",
+        "text-decoration-thickness",
+        "text-shadow",
+        "text-underline-offset",
+        "transform",
+        "-webkit-transform",
+        "visibility",
+        "-webkit-text-fill-color",
+        "-webkit-text-stroke",
+        "-webkit-text-stroke-color",
+        "-webkit-text-stroke-width",
+        "z-index",
+    ];
     fn next_layout_declaration<'a>(
         declarations: &mut impl Iterator<Item = &'a str>,
     ) -> Option<(&'a str, &'a str)> {
@@ -529,8 +580,9 @@ pub fn inline_style_change_preserves_box_metrics(old: Option<&str>, new: Option<
                 continue;
             };
             let name = name.trim();
-            if name.eq_ignore_ascii_case("transform")
-                || name.eq_ignore_ascii_case("-webkit-transform")
+            if BOX_METRIC_NEUTRAL
+                .iter()
+                .any(|neutral| name.eq_ignore_ascii_case(neutral))
             {
                 continue;
             }
