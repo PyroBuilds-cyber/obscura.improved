@@ -932,8 +932,17 @@ pub(crate) async fn dispatch_with_deferred(
         // Accepted but no-op. Puppeteer's FrameManager.initialize calls
         // Audits.enable on connect — refusing it breaks puppeteer.connect()
         // before any user code runs.
+        // Profiler.enable/disable are harmless acknowledgements, but start/stop
+        // used to claim success and return an empty object, which is not valid
+        // coverage data (#1527). Unsupported Profiler commands must fail.
+        "Profiler" => match method {
+            "enable" | "disable" => Ok(json!({})),
+            _ => Err(format!(
+                "{method} is not supported by Obscura's Profiler domain"
+            )),
+        },
         "Log" | "Performance" | "Security" | "CSS" | "ServiceWorker" | "Inspector" | "Debugger"
-        | "Profiler" | "HeapProfiler" | "Overlay" | "Audits" => Ok(json!({})),
+        | "HeapProfiler" | "Overlay" | "Audits" => Ok(json!({})),
         _ => Err(format!("Unknown domain: {}", domain)),
     };
 
