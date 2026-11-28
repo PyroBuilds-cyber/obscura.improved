@@ -15190,6 +15190,16 @@ _markNative(SVGAnimatedString);
 
 class SVGElement extends Element {
   get [Symbol.toStringTag]() { return "SVGElement"; }
+  get ownerSVGElement() {
+    for (let node = this.parentNode; node; node = node.parentNode) {
+      if (node.nodeType === 1 && node.localName === 'svg'
+          && node.namespaceURI === 'http://www.w3.org/2000/svg') return node;
+    }
+    return null;
+  }
+  get viewportElement() {
+    return this.ownerSVGElement;
+  }
 }
 class SVGGraphicsElement extends SVGElement {}
 class SVGGeometryElement extends SVGGraphicsElement {}
