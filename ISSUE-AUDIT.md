@@ -165,6 +165,6 @@ Audited 2026-11-28 against this checkout (base `90d0f2d` plus audit changes). Th
 ## Counts
 
 - Open issues audited: 155
-- Unrecognised as defects: 31
-- Fixed/implemented: 12
-- Still open: 112
+- Unrecognised as defects: 62
+- Fixed/implemented: 21
+- Still open: 72
