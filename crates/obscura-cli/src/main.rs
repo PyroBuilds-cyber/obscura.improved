@@ -2001,7 +2001,7 @@ fn extract_readable_text(dom: &obscura_dom::DomTree, node_id: obscura_dom::NodeI
                 // instead of menus, footers, and cookie banners.
                 if matches!(
                     tag,
-                    "script" | "style" | "nav" | "header" | "footer" | "aside"
+                    "script" | "style" | "noscript" | "nav" | "header" | "footer" | "aside"
                 ) {
                     continue;
                 }
@@ -3333,6 +3333,19 @@ mod tests {
         assert!(text.contains("Hello."));
         assert!(!text.contains("console.log"));
         assert!(!text.contains("color: red"));
+    }
+
+    #[test]
+    fn skips_noscript_because_scripting_is_enabled() {
+        // #1697: `--dump text` is a scripting-enabled extraction, so the
+        // fallback markup inside <noscript> must not appear as visible text.
+        let text = body_text(
+            r#"<html><body>
+                <p>Hello.</p>
+                <noscript><p>JavaScript is required.</p></noscript>
+            </body></html>"#,
+        );
+        assert_eq!(text, "Hello.");
     }
 
     #[test]
