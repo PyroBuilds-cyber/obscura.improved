@@ -32,6 +32,24 @@ fn build_ax_nodes(dom: &DomTree) -> Vec<Value> {
     build_ax_nodes_with_styles(dom, &HashMap::new())
 }
 
+/// Every node that contributes to the flat tree, including the contents of
+/// native shadow roots. A shadow root is included so its children inherit the
+/// host's visibility, but it is not itself an accessibility node.
+fn flat_document_ids(dom: &DomTree) -> Vec<NodeId> {
+    let mut ids = Vec::new();
+    let mut pending = vec![dom.document()];
+    while let Some(id) = pending.pop() {
+        ids.push(id);
+        for child in dom.children(id).into_iter().rev() {
+            pending.push(child);
+        }
+        if let Some(root) = dom.shadow_root(id) {
+            pending.push(root);
+        }
+    }
+    ids
+}
+
 /// Build the visible AX tree using optional computed styles from the renderer.
 pub fn build_ax_nodes_with_styles(
     dom: &DomTree,
@@ -42,11 +60,9 @@ pub fn build_ax_nodes_with_styles(
     // Map DOM NodeId → AX string id, populated only for nodes actually in the AX tree
     let mut dom_to_ax: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
 
-    let document = dom.document();
-
-    // Collect all DOM nodes in tree order (root + descendants)
-    let mut all_dom_ids: Vec<NodeId> = vec![document];
-    all_dom_ids.extend(dom.descendants(document));
+    // Collect the flat tree in tree order. A shadow root is a separate arena
+    // node outside the light tree, so descendants() alone never reaches it.
+    let all_dom_ids = flat_document_ids(dom);
     let context = AccessibilityContext::new(dom, &all_dom_ids, styles);
 
     // First pass: assign AX IDs only to nodes that will produce an AX node
@@ -55,7 +71,7 @@ pub fn build_ax_nodes_with_styles(
         // Quick check without full build_ax_node (just role check to avoid borrow issues)
         if let Some(node) = dom.get_node(*dom_id) {
             let role = map_role(&node.data);
-            if !role.is_empty() && !context.is_hidden(*dom_id) {
+            if !role.is_empty() && !context.is_hidden(*dom_id) && !dom.is_shadow_root(*dom_id) {
                 id_counter += 1;
                 dom_to_ax.insert(dom_id.raw(), id_counter.to_string());
                 eligible.push(*dom_id);
@@ -101,7 +117,13 @@ fn build_ax_node(
         let mut current = node_id;
         let mut result = None;
         loop {
-            let next_parent = dom.with_node(current, |n| n.parent).flatten();
+            // Shadow content is parented to the root node, which has no DOM
+            // parent; its AX parent is the host the root is attached to.
+            let next_parent = if dom.is_shadow_root(current) {
+                dom.shadow_root_info(current).map(|root| root.host)
+            } else {
+                dom.with_node(current, |n| n.parent).flatten()
+            };
             match next_parent {
                 Some(pid) => {
                     if let Some(ax_pid) = dom_to_ax.get(&pid.raw()) {
@@ -300,11 +322,18 @@ impl AccessibilityContext {
             let Some(node) = dom.get_node(*id) else {
                 continue;
             };
-            let parent = node
-                .parent
-                .and_then(|id| context.visibility.get(&id))
-                .copied()
-                .unwrap_or_default();
+            let parent = if let Some(root) = dom.shadow_root_info(*id) {
+                context
+                    .visibility
+                    .get(&root.host)
+                    .copied()
+                    .unwrap_or_default()
+            } else {
+                node.parent
+                    .and_then(|id| context.visibility.get(&id))
+                    .copied()
+                    .unwrap_or_default()
+            };
             let style = styles.get(id).copied().unwrap_or_default();
             let hidden = node.get_attribute("hidden").is_some()
                 || node

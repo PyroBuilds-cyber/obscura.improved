@@ -4449,6 +4449,16 @@ impl ObscuraJsRuntime {
         state.dom.as_ref().map(f)
     }
 
+    /// Run `f` on a live child frame's document. `None` for a frame that has
+    /// no realm or document, so a caller cannot read a retired frame.
+    pub fn with_frame_dom<R>(&self, frame_id: u32, f: impl FnOnce(&DomTree) -> R) -> Option<R> {
+        let realms = self.realm_states();
+        let realms = realms.borrow();
+        let state = realms.by_frame_id(frame_id)?;
+        let state = state.borrow();
+        state.dom.as_ref().map(f)
+    }
+
     /// The live child browsing context owned by a node in the specified realm.
     pub fn child_frame_for_node(&self, parent_frame_id: u32, node: NodeId) -> Option<u32> {
         let realms = self.realm_states();

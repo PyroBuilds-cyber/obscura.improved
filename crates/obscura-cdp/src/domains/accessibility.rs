@@ -1,10 +1,10 @@
-#[cfg(not(feature = "render"))]
 use std::collections::HashMap;
 
 use obscura_browser::accessibility::build_ax_nodes_with_styles;
 use serde_json::{json, Value};
 
 use crate::dispatch::CdpContext;
+use crate::domains::page::child_frame_id;
 
 pub async fn handle(
     method: &str,
@@ -53,16 +53,38 @@ pub async fn handle(
 fn frame_ax_nodes(
     ctx: &CdpContext,
     session_id: &Option<String>,
-    _params: &Value,
+    params: &Value,
 ) -> Result<Vec<Value>, String> {
     let page = ctx.get_session_page(session_id).ok_or("No page")?;
-    #[cfg(feature = "render")]
-    let styles = page.js.as_ref().map(|js| js.accessibility_styles()).unwrap_or_default();
-    #[cfg(not(feature = "render"))]
-    let styles = HashMap::new();
-    Ok(page
-        .with_dom(|dom| build_ax_nodes_with_styles(dom, &styles))
-        .unwrap_or_default())
+    let requested = params.get("frameId").and_then(Value::as_str);
+    if requested.is_none_or(|frame_id| frame_id == page.frame_id) {
+        #[cfg(feature = "render")]
+        let styles = page.js.as_ref().map(|js| js.accessibility_styles()).unwrap_or_default();
+        #[cfg(not(feature = "render"))]
+        let styles = HashMap::new();
+        return Ok(page
+            .with_dom(|dom| build_ax_nodes_with_styles(dom, &styles))
+            .unwrap_or_default());
+    }
+    let frame_id = requested.unwrap();
+    let frame = page
+        .frames
+        .iter()
+        .find(|frame| child_frame_id(&page.frame_id, frame.frame_id()) == frame_id)
+        .ok_or_else(|| format!("No frame with given id {frame_id}"))?;
+    let mut nodes = page
+        .js
+        .as_ref()
+        .and_then(|js| {
+            js.with_frame_dom(frame.frame_id(), |dom| {
+                build_ax_nodes_with_styles(dom, &HashMap::new())
+            })
+        })
+        .ok_or_else(|| format!("No document for frame {frame_id}"))?;
+    for node in &mut nodes {
+        node["frameId"] = json!(frame_id);
+    }
+    Ok(nodes)
 }
 
 fn param_id(params: &Value) -> Option<String> {
