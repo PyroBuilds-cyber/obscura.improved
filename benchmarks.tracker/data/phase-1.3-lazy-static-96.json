@@ -1,0 +1,194 @@
+{
+  "rows": [
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 1.0501479000013205,
+      "cpu_s": 1.046875,
+      "peak_rss_mb": 31.8671875,
+      "processes": 2,
+      "reported_ms": 1002,
+      "round": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 0.13756740000098944,
+      "cpu_s": 0.078125,
+      "peak_rss_mb": 17.88671875,
+      "processes": 2,
+      "reported_ms": 108,
+      "round": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 0.07010609999997541,
+      "cpu_s": 0.078125,
+      "peak_rss_mb": 41.921875,
+      "processes": 5,
+      "reported_ms": 49,
+      "round": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 0.2699360999977216,
+      "cpu_s": 0.984375,
+      "peak_rss_mb": 101.046875,
+      "processes": 5,
+      "reported_ms": 247,
+      "round": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 0.08397819999663625,
+      "cpu_s": 0.0625,
+      "peak_rss_mb": 17.81640625,
+      "processes": 2,
+      "reported_ms": 62,
+      "round": 2
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 0.7318220000015572,
+      "cpu_s": 0.6875,
+      "peak_rss_mb": 31.79296875,
+      "processes": 2,
+      "reported_ms": 712,
+      "round": 2
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 0.2542955999961123,
+      "cpu_s": 0.734375,
+      "peak_rss_mb": 100.85546875,
+      "processes": 5,
+      "reported_ms": 233,
+      "round": 2
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 0.06760709999798564,
+      "cpu_s": 0.1875,
+      "peak_rss_mb": 35.8046875,
+      "processes": 5,
+      "reported_ms": 48,
+      "round": 2
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 0.7549990999978036,
+      "cpu_s": 0.78125,
+      "peak_rss_mb": 31.984375,
+      "processes": 2,
+      "reported_ms": 734,
+      "round": 3
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 0.08053500000096392,
+      "cpu_s": 0.0625,
+      "peak_rss_mb": 17.81640625,
+      "processes": 2,
+      "reported_ms": 61,
+      "round": 3
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 0.06619599999976344,
+      "cpu_s": 0.0625,
+      "peak_rss_mb": 45.66015625,
+      "processes": 5,
+      "reported_ms": 47,
+      "round": 3
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 0.257679400005145,
+      "cpu_s": 0.875,
+      "peak_rss_mb": 101.53515625,
+      "processes": 5,
+      "reported_ms": 238,
+      "round": 3
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 0.0861596999966423,
+      "cpu_s": 0.046875,
+      "peak_rss_mb": 18.00390625,
+      "processes": 2,
+      "reported_ms": 65,
+      "round": 4
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 0.7625151999964146,
+      "cpu_s": 0.78125,
+      "peak_rss_mb": 31.984375,
+      "processes": 2,
+      "reported_ms": 742,
+      "round": 4
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 0.26347449999593664,
+      "cpu_s": 0.890625,
+      "peak_rss_mb": 101.22265625,
+      "processes": 5,
+      "reported_ms": 243,
+      "round": 4
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 0.06745120000414317,
+      "cpu_s": 0.09375,
+      "peak_rss_mb": 45.96875,
+      "processes": 5,
+      "reported_ms": 47,
+      "round": 4
+    }
+  ],
+  "summary": {
+    "eager-c1": {
+      "wall_s": 0.7588,
+      "cpu_s": 0.7812,
+      "peak_rss_mb": 31.9258,
+      "processes": 2.0,
+      "reported_ms": 738.0
+    },
+    "lazy-c1": {
+      "wall_s": 0.0851,
+      "cpu_s": 0.0625,
+      "peak_rss_mb": 17.8516,
+      "processes": 2.0,
+      "reported_ms": 63.5
+    },
+    "eager-c4": {
+      "wall_s": 0.2606,
+      "cpu_s": 0.8828,
+      "peak_rss_mb": 101.1348,
+      "processes": 5.0,
+      "reported_ms": 240.5
+    },
+    "lazy-c4": {
+      "wall_s": 0.0675,
+      "cpu_s": 0.0859,
+      "peak_rss_mb": 43.791,
+      "processes": 5.0,
+      "reported_ms": 47.5
+    }
+  }
+}

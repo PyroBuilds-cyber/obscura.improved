@@ -1,0 +1,510 @@
+{
+  "rows": [
+    {
+      "label": "head",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.34160010000050534,
+      "cpu_s": 0.1875,
+      "reported_ms": 180,
+      "processes": 2
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 1,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.397107099997811,
+      "cpu_s": 0.234375,
+      "reported_ms": 208,
+      "processes": 2
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.32796629999938887,
+      "cpu_s": 0.15625,
+      "reported_ms": 173,
+      "processes": 2
+    },
+    {
+      "label": "head",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.25857660000474425,
+      "cpu_s": 0.1875,
+      "reported_ms": 106,
+      "processes": 3
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 2,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.29224319999775616,
+      "cpu_s": 0.1875,
+      "reported_ms": 122,
+      "processes": 3
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.28044600000430364,
+      "cpu_s": 0.15625,
+      "reported_ms": 108,
+      "processes": 3
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 1,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.4147746000016923,
+      "cpu_s": 0.171875,
+      "reported_ms": 204,
+      "processes": 2
+    },
+    {
+      "label": "head",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.4123777999993763,
+      "cpu_s": 0.15625,
+      "reported_ms": 173,
+      "processes": 2
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.38492129999940516,
+      "cpu_s": 0.203125,
+      "reported_ms": 226,
+      "processes": 2
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 2,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.29332639999483945,
+      "cpu_s": 0.25,
+      "reported_ms": 126,
+      "processes": 3
+    },
+    {
+      "label": "head",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.26068999999552034,
+      "cpu_s": 0.1875,
+      "reported_ms": 108,
+      "processes": 3
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.34159599999838974,
+      "cpu_s": 0.1875,
+      "reported_ms": 113,
+      "processes": 3
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 1,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.40090329999657115,
+      "cpu_s": 0.171875,
+      "reported_ms": 212,
+      "processes": 2
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.8707114000062575,
+      "cpu_s": 0.203125,
+      "reported_ms": 229,
+      "processes": 2
+    },
+    {
+      "label": "head",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.34476109999377513,
+      "cpu_s": 0.1875,
+      "reported_ms": 177,
+      "processes": 2
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 2,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.32543710000027204,
+      "cpu_s": 0.203125,
+      "reported_ms": 123,
+      "processes": 3
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.2650722000034875,
+      "cpu_s": 0.140625,
+      "reported_ms": 106,
+      "processes": 3
+    },
+    {
+      "label": "head",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.26240839999809396,
+      "cpu_s": 0.125,
+      "reported_ms": 107,
+      "processes": 3
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.35607509999681497,
+      "cpu_s": 0.140625,
+      "reported_ms": 177,
+      "processes": 2
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 1,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.36509130000195,
+      "cpu_s": 0.1875,
+      "reported_ms": 207,
+      "processes": 2
+    },
+    {
+      "label": "head",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.3320335999960662,
+      "cpu_s": 0.171875,
+      "reported_ms": 169,
+      "processes": 2
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.26667290000477806,
+      "cpu_s": 0.125,
+      "reported_ms": 107,
+      "processes": 3
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 2,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.28508270000020275,
+      "cpu_s": 0.1875,
+      "reported_ms": 121,
+      "processes": 3
+    },
+    {
+      "label": "head",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.28819519999524346,
+      "cpu_s": 0.109375,
+      "reported_ms": 103,
+      "processes": 3
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.35316880000027595,
+      "cpu_s": 0.125,
+      "reported_ms": 173,
+      "processes": 2
+    },
+    {
+      "label": "head",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.40295250000053784,
+      "cpu_s": 0.1875,
+      "reported_ms": 174,
+      "processes": 2
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 1,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.37217400000372436,
+      "cpu_s": 0.15625,
+      "reported_ms": 205,
+      "processes": 2
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.3013472000020556,
+      "cpu_s": 0.171875,
+      "reported_ms": 105,
+      "processes": 3
+    },
+    {
+      "label": "head",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.45720799999980954,
+      "cpu_s": 0.140625,
+      "reported_ms": 108,
+      "processes": 3
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 2,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.28961249999701977,
+      "cpu_s": 0.140625,
+      "reported_ms": 129,
+      "processes": 3
+    },
+    {
+      "label": "head",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.37140300000464777,
+      "cpu_s": 0.171875,
+      "reported_ms": 180,
+      "processes": 2
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 1,
+      "accepts": 1,
+      "requests": 48,
+      "wall_s": 0.5167137999960687,
+      "cpu_s": 0.234375,
+      "reported_ms": 182,
+      "processes": 2
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 1,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 1.306368300000031,
+      "cpu_s": 0.25,
+      "reported_ms": 344,
+      "processes": 2
+    },
+    {
+      "label": "head",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 1.0003119999964838,
+      "cpu_s": 0.25,
+      "reported_ms": 104,
+      "processes": 3
+    },
+    {
+      "label": "pooled_pernav",
+      "concurrency": 2,
+      "accepts": 2,
+      "requests": 48,
+      "wall_s": 0.7200478999948245,
+      "cpu_s": 0.15625,
+      "reported_ms": 105,
+      "processes": 3
+    },
+    {
+      "label": "nopool_pernav",
+      "concurrency": 2,
+      "accepts": 16,
+      "requests": 48,
+      "wall_s": 0.9374498999968637,
+      "cpu_s": 0.171875,
+      "reported_ms": 124,
+      "processes": 3
+    }
+  ],
+  "summary": {
+    "head_c1": {
+      "accepts": 1.0,
+      "requests": 48.0,
+      "wall_s": 0.3581,
+      "cpu_s": 0.1797,
+      "reported_ms": 175.5,
+      "processes": 2.0,
+      "wall_s_all": [
+        0.3416,
+        0.4124,
+        0.3448,
+        0.332,
+        0.403,
+        0.3714
+      ],
+      "cpu_s_all": [
+        0.1875,
+        0.1562,
+        0.1875,
+        0.1719,
+        0.1875,
+        0.1719
+      ]
+    },
+    "head_c2": {
+      "accepts": 2.0,
+      "requests": 48.0,
+      "wall_s": 0.2753,
+      "cpu_s": 0.1641,
+      "reported_ms": 106.5,
+      "processes": 3.0,
+      "wall_s_all": [
+        0.2586,
+        0.2607,
+        0.2624,
+        0.2882,
+        0.4572,
+        1.0003
+      ],
+      "cpu_s_all": [
+        0.1875,
+        0.1875,
+        0.125,
+        0.1094,
+        0.1406,
+        0.25
+      ]
+    },
+    "pooled_pernav_c1": {
+      "accepts": 1.0,
+      "requests": 48.0,
+      "wall_s": 0.3705,
+      "cpu_s": 0.1797,
+      "reported_ms": 179.5,
+      "processes": 2.0,
+      "wall_s_all": [
+        0.328,
+        0.3849,
+        0.8707,
+        0.3561,
+        0.3532,
+        0.5167
+      ],
+      "cpu_s_all": [
+        0.1562,
+        0.2031,
+        0.2031,
+        0.1406,
+        0.125,
+        0.2344
+      ]
+    },
+    "pooled_pernav_c2": {
+      "accepts": 2.0,
+      "requests": 48.0,
+      "wall_s": 0.2909,
+      "cpu_s": 0.1562,
+      "reported_ms": 106.5,
+      "processes": 3.0,
+      "wall_s_all": [
+        0.2804,
+        0.3416,
+        0.2651,
+        0.2667,
+        0.3013,
+        0.72
+      ],
+      "cpu_s_all": [
+        0.1562,
+        0.1875,
+        0.1406,
+        0.125,
+        0.1719,
+        0.1562
+      ]
+    },
+    "nopool_pernav_c1": {
+      "accepts": 16.0,
+      "requests": 48.0,
+      "wall_s": 0.399,
+      "cpu_s": 0.1797,
+      "reported_ms": 207.5,
+      "processes": 2.0,
+      "wall_s_all": [
+        0.3971,
+        0.4148,
+        0.4009,
+        0.3651,
+        0.3722,
+        1.3064
+      ],
+      "cpu_s_all": [
+        0.2344,
+        0.1719,
+        0.1719,
+        0.1875,
+        0.1562,
+        0.25
+      ]
+    },
+    "nopool_pernav_c2": {
+      "accepts": 16.0,
+      "requests": 48.0,
+      "wall_s": 0.2928,
+      "cpu_s": 0.1875,
+      "reported_ms": 123.5,
+      "processes": 3.0,
+      "wall_s_all": [
+        0.2922,
+        0.2933,
+        0.3254,
+        0.2851,
+        0.2896,
+        0.9374
+      ],
+      "cpu_s_all": [
+        0.1875,
+        0.25,
+        0.2031,
+        0.1875,
+        0.1406,
+        0.1719
+      ]
+    }
+  }
+}

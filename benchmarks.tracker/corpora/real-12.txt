@@ -1,0 +1,12 @@
+https://example.com/
+https://en.wikipedia.org/wiki/Web_scraping
+https://news.ycombinator.com/
+https://www.rust-lang.org/
+https://example.com/
+https://en.wikipedia.org/wiki/Web_scraping
+https://news.ycombinator.com/
+https://www.rust-lang.org/
+https://example.com/
+https://en.wikipedia.org/wiki/Web_scraping
+https://news.ycombinator.com/
+https://www.rust-lang.org/
