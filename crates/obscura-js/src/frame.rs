@@ -47,6 +47,19 @@ impl Drop for FrameRealm {
     }
 }
 
+/// A module whose top level has static imports or exports needs deno_core's
+/// module map, which is bound to the page realm. A module body without one can
+/// run directly in the frame realm (#1528).
+fn module_needs_static_graph(source: &str) -> bool {
+    source.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("import ")
+            || line.starts_with("import{")
+            || line.starts_with("export ")
+            || line.starts_with("export{")
+    })
+}
+
 impl FrameRealm {
     /// Builds a frame realm around an already-fetched document.
     ///
@@ -318,8 +331,9 @@ impl FrameRealm {
     /// the page. One script throwing does not stop the ones after it, matching
     /// how a browser treats separate classic scripts.
     ///
-    /// Module scripts are skipped and reported: they need the frame's own module
-    /// loader, which is not wired up yet.
+    /// Modules without a static import/export graph run against the frame's
+    /// realm. Modules that need the parent's module loader are skipped and
+    /// reported (#1528).
     ///
     /// Returns one message per script that failed or was skipped.
     pub fn run_document_scripts(
@@ -334,10 +348,8 @@ impl FrameRealm {
 
         let mut problems = Vec::new();
         for (index, script) in scripts.iter().enumerate() {
-            if !script.is_classic() {
-                if script.type_attribute == "module" {
-                    problems.push(format!("frame module script {index} skipped: not supported"));
-                }
+            let is_module = !script.is_classic() && script.type_attribute == "module";
+            if !script.is_classic() && !is_module {
                 continue;
             }
 
@@ -356,6 +368,12 @@ impl FrameRealm {
             if source.trim().is_empty() {
                 continue;
             }
+            if is_module && module_needs_static_graph(&source) {
+                problems.push(format!(
+                    "frame module script {index} skipped: static imports need the frame module loader"
+                ));
+                continue;
+            }
             if let Err(error) = self.execute_script(parent, &source) {
                 problems.push(format!("frame script {name} failed: {error}"));
             }
@@ -371,7 +389,8 @@ impl FrameRealm {
         self.list_scripts()
             .unwrap_or_default()
             .iter()
-            .filter(|script| script.is_classic() && !script.src.is_empty())
+            .filter(|script| !script.src.is_empty()
+                && (script.is_classic() || script.type_attribute == "module"))
             .map(|script| self.resolve(&script.src))
             .collect()
     }
@@ -1261,6 +1280,7 @@ mod tests {
                <script>throw new Error('boom');</script>
                <script src="missing.js"></script>
                <script type="module">window.log.push('module');</script>
+               <script type="module">export const needsLoader = true;</script>
                <script>window.log.push('b');</script>
                </body></html>"#,
         )
@@ -1270,7 +1290,7 @@ mod tests {
 
         assert_eq!(
             frame.evaluate(&mut parent, "window.log.join(',')").unwrap(),
-            serde_json::json!("a,b")
+            serde_json::json!("a,module,b")
         );
         assert_eq!(problems.len(), 3, "problems: {problems:?}");
         assert!(problems.iter().any(|p| p.contains("boom")), "{problems:?}");
