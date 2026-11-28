@@ -1793,6 +1793,19 @@ impl TextEngine {
     /// inline formatting context. The caller measures/finalizes/paints the
     /// returned item immediately against the pseudo's resolved content box.
     pub(crate) fn push_generated_text(&mut self, text: &str, style: &LayoutStyle) -> Option<usize> {
+        self.push_generated_text_with_white_space(text, style, None)
+    }
+
+    /// Shape generated text with a whitespace mode that overrides the one in
+    /// `style` without cloning the whole `LayoutStyle`. Word-leaf construction
+    /// needs `pre` so a token keeps its collapsed trailing space, and the old
+    /// clone-per-word cost dominated large pages (#1153).
+    pub(crate) fn push_generated_text_with_white_space(
+        &mut self,
+        text: &str,
+        style: &LayoutStyle,
+        white_space_override: Option<crate::WhiteSpace>,
+    ) -> Option<usize> {
         let mut collector = Collector::new();
         let font = resolve_loaded_font(
             style.font_family.as_deref(),
@@ -1801,6 +1814,7 @@ impl TextEngine {
             &self.loaded_families,
         );
         let context = base_span_ctx(style, font, &mut collector);
+        let white_space = white_space_override.unwrap_or(context.white_space);
         let line_height = context.line_height;
         let attrs = SpanAttrs {
             font_size: context.font_size,
@@ -1820,7 +1834,7 @@ impl TextEngine {
             color: context.color,
             family: context.family,
             clip_fill: context.clip_fill,
-            white_space: context.white_space,
+            white_space,
             overflow_wrap: context.overflow_wrap,
             word_break: context.word_break,
         };
@@ -1828,7 +1842,7 @@ impl TextEngine {
         push_text(
             text,
             context.transform,
-            context.white_space,
+            white_space,
             &attrs,
             &mut spans,
             &mut collector,
@@ -5913,6 +5927,25 @@ gamma</div>"#,
             "{:?}",
             rect("normal")
         );
+    }
+
+    #[test]
+    fn generated_text_whitespace_override_does_not_touch_the_caller_style() {
+        let mut engine = TextEngine::new();
+        let style = LayoutStyle {
+            font_size: Some(16.0),
+            white_space: Some(crate::WhiteSpace::Normal),
+            ..Default::default()
+        };
+        let normal = engine
+            .push_generated_text("a\nb", &style)
+            .expect("shape normal token");
+        let pre = engine
+            .push_generated_text_with_white_space("a\nb", &style, Some(crate::WhiteSpace::Pre))
+            .expect("shape pre token");
+        assert_eq!(shaped_line_texts(&engine.items[normal].buffer), vec!["a b"]);
+        assert_eq!(shaped_line_texts(&engine.items[pre].buffer), vec!["a", "b"]);
+        assert_eq!(style.white_space, Some(crate::WhiteSpace::Normal));
     }
 
     fn shaped_line_texts(buffer: &Buffer) -> Vec<String> {
