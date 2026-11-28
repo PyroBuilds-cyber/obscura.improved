@@ -100,5 +100,18 @@ async fn issue_batch_40_cdp_regressions() {
         let response = String::from_utf8_lossy(&response);
         assert!(response.contains("\"domains\""), "{response}");
         assert!(response.contains("\"Runtime\""), "{response}");
+
+        let opened = evaluate(&mut ws, 6,
+            "document.body.innerHTML='<dialog id=d>hi</dialog>';document.getElementById('d').showModal();JSON.stringify([document.getElementById('d').open,document.getElementById('d').matches(':modal')])",
+            &session, json!({})).await;
+        assert_eq!(opened["result"]["result"]["value"], "[true,true]", "{opened}");
+        let escaped = call(&mut ws, 7, "Input.dispatchKeyEvent", json!({
+            "type":"keyDown","key":"Escape","code":"Escape",
+            "windowsVirtualKeyCode":27,"nativeVirtualKeyCode":27
+        }), Some(&session)).await;
+        assert!(escaped.get("error").is_none(), "{escaped}");
+        let closed = evaluate(&mut ws, 8,
+            "document.getElementById('d').open", &session, json!({})).await;
+        assert_eq!(closed["result"]["result"]["value"], false, "{closed}");
     }).await;
 }

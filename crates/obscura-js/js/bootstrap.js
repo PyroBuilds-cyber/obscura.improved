@@ -2200,11 +2200,29 @@ function _domEventDispatch(target, event, authorDispatch = false) {
         if (event._propagationStopped) break;
       }
     }
+    // Native modal dialogs dismiss on a trusted Escape keydown. Synthetic
+    // KeyboardEvents do not run default actions, so gate on isTrusted. The
+    // dialog's cancel event can still prevent dismissal via requestClose.
+    if (!event.defaultPrevented && event.isTrusted
+        && event.type === 'keydown' && event.key === 'Escape') {
+      _dismissTopModalDialog();
+    }
     return !event.defaultPrevented;
   } finally {
     event.currentTarget = null;
     event.eventPhase = 0;
     event._dispatching = false;
+  }
+}
+
+function _dismissTopModalDialog() {
+  const dialogs = document.querySelectorAll('dialog[open]');
+  for (let i = dialogs.length - 1; i >= 0; i--) {
+    const dialog = dialogs[i];
+    if (dialog._dialogModal && dialog.closedBy !== 'none') {
+      dialog.requestClose();
+      return;
+    }
   }
 }
 
