@@ -1374,12 +1374,24 @@ async fn run_fetch(
         page.set_render_intent(true);
     }
 
-    match timeout(
+    // The page's script watchdog shares the navigation deadline (see
+    // execute_scripts_with_module_budget), so a blocking inline script
+    // unwinds at --timeout instead of the independent 30 s script budget.
+    // Report that case as the documented timeout exit code, not as a generic
+    // navigation failure.
+    let navigation = timeout(
         Duration::from_secs(timeout_secs),
         page.navigate_with_wait(url_str, wait_condition),
     )
-    .await
-    {
+    .await;
+    if page.script_execution_timed_out() {
+        eprintln!(
+            "obscura: timeout after {}s; script execution terminated",
+            timeout_secs
+        );
+        std::process::exit(124);
+    }
+    match navigation {
         Ok(result) => {
             result.map_err(|e| anyhow::anyhow!("Failed to navigate to {}: {}", url_str, operator_network_error(e)))?
         }

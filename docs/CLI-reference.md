@@ -43,7 +43,7 @@ Load a URL and print its content or an evaluated expression.
     --storage-dir <DIR>     Persistent cookies and localStorage
     --selector <CSS>         Wait for a CSS selector; output still covers the page
     --wait <SECONDS>         Fixed post-load delay; omitted uses adaptive settle (5s cap)
-    --timeout <SECONDS>      Navigation timeout (default 30)
+    --timeout <SECONDS>      Navigation and script-execution timeout (default 30)
     --wait-until <LEVEL>     domcontentloaded | load | networkidle2 | networkidle0
                              (default load)
     --user-agent <UA>        Override the User-Agent
@@ -67,7 +67,8 @@ for JavaScript evaluation across URLs.
 
 When `--wait` is omitted, Obscura drives timers and async work until the page
 becomes quiescent, with a five-second ceiling. Supplying `--wait N` instead
-requests a fixed `N`-second delay. `--timeout` separately bounds navigation.
+requests a fixed `N`-second delay. `--timeout` separately bounds navigation, and
+terminates synchronous script execution at the same deadline (exit code 124).
 
 `--dump` values:
 

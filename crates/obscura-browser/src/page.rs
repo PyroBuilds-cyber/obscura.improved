@@ -331,6 +331,12 @@ pub struct Page {
     navigation_timeout: Option<std::time::Duration>,
     /// Optional per-page cap. Pages without a value keep the default.
     navigation_chain_limit: Option<usize>,
+    /// End instant of the navigation currently executing parser work. Script
+    /// watchdogs use it so `--timeout` also bounds a page that never yields.
+    navigation_script_deadline: Option<tokio::time::Instant>,
+    /// Set when a script watchdog fired inside the navigation boundary, so a
+    /// frontend can report a timeout instead of a generic navigation error.
+    script_execution_timed_out: bool,
     /// Navigation history for Page.getNavigationHistory / navigateToHistoryEntry.
     /// Entries are URLs in visit order; `history_index` is the current position.
     /// Pushed on every successful navigation; truncated on goBack -> new nav.
@@ -1181,6 +1187,8 @@ impl Page {
             navigation_blocked: false,
             navigation_timeout: None,
             navigation_chain_limit: None,
+            navigation_script_deadline: None,
+            script_execution_timed_out: false,
             history: Vec::new(),
             history_index: 0,
             document_history_start: 0,
@@ -2603,6 +2611,17 @@ impl Page {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(30_000);
+        // The soft deadline still paces queue skipping, but the execution
+        // watchdog must not outlive the navigation's wall clock: a caller that
+        // asked for a 5-second navigation must not wait 30 seconds for one
+        // blocking script. Keep the soft deadline independent so a slow script
+        // fetch still fails the navigation deadline instead of being skipped.
+        let navigation_remaining_ms = self
+            .navigation_script_deadline
+            .and_then(|deadline| deadline.checked_duration_since(tokio::time::Instant::now()))
+            .map(|remaining| remaining.as_millis().min(u128::from(u64::MAX)) as u64);
+        let watchdog_budget_ms = navigation_remaining_ms
+            .map_or(script_deadline_ms, |remaining| script_deadline_ms.min(remaining));
         let script_deadline =
             tokio::time::Instant::now() + tokio::time::Duration::from_millis(script_deadline_ms);
 
@@ -2615,7 +2634,7 @@ impl Page {
         let exec_wd = self
             .js
             .as_mut()
-            .map(|js| js.arm_watchdog(std::time::Duration::from_millis(script_deadline_ms + 1000)));
+            .map(|js| js.arm_watchdog(std::time::Duration::from_millis(watchdog_budget_ms + 1000)));
 
         #[derive(Debug, Clone, Copy)]
         enum ScriptKind {
@@ -3398,8 +3417,12 @@ impl Page {
             }
         }
         if let Some(token) = exec_wd {
-            if let Some(js) = self.js.as_mut() {
-                js.disarm_watchdog(token);
+            let fired = self
+                .js
+                .as_mut()
+                .is_some_and(|js| js.disarm_watchdog(token));
+            if fired {
+                self.script_execution_timed_out = true;
             }
         }
         tracing::debug!(
@@ -3463,6 +3486,7 @@ impl Page {
         let progress = DocumentProgress::default();
         let outcome = tokio::time::timeout(timeout,
             self.navigate_with_wait_post_inner(url, wait, method, body, referrer, initiator, &progress)).await;
+        self.navigation_script_deadline = None;
         let expired = outcome.is_err();
         let mut result = outcome.unwrap_or_else(|_| {
             self.lifecycle = LifecycleState::Failed;
@@ -3850,6 +3874,8 @@ impl Page {
             )));
         }
         let deadline = tokio::time::Instant::now() + self.navigation_timeout();
+        self.navigation_script_deadline = Some(deadline);
+        self.script_execution_timed_out = false;
         self.network_events.clear();
         let mut current_url = url_str.to_string();
         let mut current_method = method.to_string();
@@ -4919,6 +4945,12 @@ impl Page {
     /// without taking `&mut self`.
     pub fn isolate_handle(&self) -> Option<obscura_js::runtime::IsolateHandle> {
         self.js.as_ref().map(|js| js.isolate_handle())
+    }
+
+    /// Whether the navigation just finished terminated a script at the
+    /// navigation deadline. Reset when the next navigation starts.
+    pub fn script_execution_timed_out(&self) -> bool {
+        self.script_execution_timed_out
     }
 
     /// Clear a V8 termination left by a per-command watchdog so the next command
