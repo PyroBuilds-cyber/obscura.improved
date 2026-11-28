@@ -8560,7 +8560,29 @@ globalThis.navigator = {
   } },
   getBattery() { return Promise.resolve({ charging: _fp('batteryCharging'), chargingTime: _fp('batteryCharging') ? 0 : Infinity, dischargingTime: _fp('batteryCharging') ? Infinity : Math.floor(3600 + _fpRand(250) * 7200), level: _fp('batteryLevel'), addEventListener(){} }); },
   getGamepads() { return []; },
-  sendBeacon() { return true; },
+  sendBeacon(url, data) {
+    let target;
+    try {
+      target = new URL(String(url), (typeof document !== 'undefined' && document.baseURI) || 'http://localhost/');
+    } catch (e) { return false; }
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') return false;
+    let body = data == null ? new Uint8Array(0) : data;
+    let size = 0;
+    try {
+      if (typeof body === 'string') size = new TextEncoder().encode(body).byteLength;
+      else if (typeof Blob !== 'undefined' && body instanceof Blob) size = body.size;
+      else if (body instanceof URLSearchParams) size = new TextEncoder().encode(body.toString()).byteLength;
+      else if (body instanceof FormData) size = _formDataToMultipart(body).body.byteLength;
+      else if (body instanceof ArrayBuffer) size = body.byteLength;
+      else if (ArrayBuffer.isView(body)) size = body.byteLength;
+    } catch (e) { return false; }
+    // Chrome refuses a payload over 64 KiB rather than truncating it.
+    if (size > 65536) return false;
+    try {
+      _fetch(target.href, { method: 'POST', body, keepalive: true }).catch(() => {});
+    } catch (e) { return false; }
+    return true;
+  },
   javaEnabled() { return false; },
   geolocation: {
     getCurrentPosition(success, error) {
