@@ -5001,6 +5001,11 @@ class Element extends Node {
   }
   get value() {
     const tag = this.localName;
+    if (tag === 'input' && (this.getAttribute('type') || '').toLowerCase() === 'file') {
+      // The file list is authoritative; a stale form-value cache entry must not
+      // mask it (#1416).
+      return (this._files && this._files.length) ? ('C:\\fakepath\\' + this._files[0].name) : '';
+    }
     if (tag === 'select') {
       // Selected option wins; otherwise first option (HTML default).
       const opts = this.namespaceURI === 'http://www.w3.org/1999/xhtml'
@@ -5045,6 +5050,15 @@ class Element extends Node {
   }
   set value(v) {
     const tag = this.localName;
+    if (tag === 'input' && (this.getAttribute('type') || '').toLowerCase() === 'file') {
+      if (v === null || String(v) === '') {
+        this._files = _emptyFileList();
+        _formValues[this._nid] = '';
+        _dom("set_form_value", this._nid, "");
+        return;
+      }
+      throw new DOMException("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.", 'InvalidStateError');
+    }
     if (tag === 'option') {
       this.setAttribute('value', String(v));
       return;
