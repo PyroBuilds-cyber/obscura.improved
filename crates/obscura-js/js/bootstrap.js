@@ -5167,6 +5167,15 @@ class Element extends Node {
     if ((this.getAttribute('type') || '').toLowerCase() !== 'file') return null;
     return this._files || _emptyFileList();
   }
+  set files(v) {
+    if (this.localName !== 'input') return;
+    if ((this.getAttribute('type') || '').toLowerCase() !== 'file') return;
+    if (v === null || typeof v !== 'object' || typeof v.length !== 'number') {
+      throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': The provided value is not of type 'FileList'.");
+    }
+    const files = Array.from(v).filter(file => file instanceof File);
+    this._files = _makeFileList(this.hasAttribute('multiple') ? files : files.slice(0, 1));
+  }
   set value(v) {
     const tag = this.localName;
     if (tag === 'input' && (this.getAttribute('type') || '').toLowerCase() === 'file') {
@@ -13189,6 +13198,111 @@ if (typeof FileList === "undefined") globalThis.FileList = class FileList {
   item(i) { const v = this[i]; return v === undefined ? null : v; }
   [Symbol.iterator]() { return Array.prototype[Symbol.iterator].call(this); }
   get [Symbol.toStringTag]() { return "FileList"; }
+};
+// Playwright's in-memory `setInputFiles` builds a DataTransfer and assigns
+// `input.files = dataTransfer.files` instead of using DOM.setFileInputFiles
+// (#1406).
+if (typeof DataTransferItem === "undefined") globalThis.DataTransferItem = class DataTransferItem {
+  constructor(kind, type, file, data) {
+    this._kind = kind; this._type = type.toLowerCase(); this._file = file; this._data = data;
+  }
+  get kind() { return this._kind; }
+  get type() { return this._type; }
+  getAsFile() { return this._kind === "file" ? this._file : null; }
+  getAsString(callback) {
+    if (typeof callback !== "function") return;
+    const value = this._kind === "string" ? this._data : "";
+    queueMicrotask(() => callback(value));
+  }
+  get [Symbol.toStringTag]() { return "DataTransferItem"; }
+};
+if (typeof DataTransferItemList === "undefined") globalThis.DataTransferItemList = class DataTransferItemList {
+  constructor(owner) {
+    if (!owner) throw new TypeError("Illegal constructor");
+    this._owner = owner;
+  }
+  get length() { return this._owner._items.length; }
+  item(index) { return this._owner._items[index] || null; }
+  add(data, type) {
+    if (typeof data === "string") {
+      const item = new DataTransferItem("string", type || "text/plain", null, data);
+      this._owner._items.push(item);
+      this[this._owner._items.length - 1] = item;
+      return item;
+    }
+    if (data instanceof File) {
+      const item = new DataTransferItem("file", data.type || "", data, null);
+      this._owner._items.push(item);
+      this[this._owner._items.length - 1] = item;
+      this._owner._syncFiles();
+      return item;
+    }
+    throw new TypeError("Failed to execute 'add' on 'DataTransferItemList': parameter 1 is not of type 'File'.");
+  }
+  remove(index) {
+    if (index < 0 || index >= this._owner._items.length) return;
+    this._owner._items.splice(index, 1);
+    for (let i = 0; i < this._owner._items.length; i++) this[i] = this._owner._items[i];
+    delete this[this._owner._items.length];
+    this._owner._syncFiles();
+  }
+  clear() {
+    this._owner._items.length = 0;
+    this._owner._syncFiles();
+    let i = 0; while (this[i] !== undefined) delete this[i++];
+  }
+  [Symbol.iterator]() { return this._owner._items[Symbol.iterator](); }
+  get [Symbol.toStringTag]() { return "DataTransferItemList"; }
+};
+if (typeof DataTransfer === "undefined") globalThis.DataTransfer = class DataTransfer {
+  constructor() {
+    this._items = [];
+    this._files = _emptyFileList();
+    this._itemList = new DataTransferItemList(this);
+    this.dropEffect = "none";
+    this.effectAllowed = "all";
+  }
+  get items() { return this._itemList; }
+  get files() { return this._files; }
+  get types() {
+    const out = [];
+    if (this._files.length) out.push("Files");
+    for (const item of this._items) {
+      if (item.kind === "string" && !out.includes(item.type)) out.push(item.type);
+    }
+    return out;
+  }
+  _syncFiles() {
+    this._files = _makeFileList(this._items
+      .filter(item => item.kind === "file")
+      .map(item => item.getAsFile()));
+  }
+  getData(format) {
+    const wanted = (format || "text/plain").toLowerCase();
+    for (const item of this._items) {
+      if (item.kind === "string" && item.type === wanted) return item._data;
+    }
+    return "";
+  }
+  setData(format, data) {
+    const wanted = (format || "text/plain").toLowerCase();
+    for (const item of this._items) {
+      if (item.kind === "string" && item.type === wanted) { item._data = String(data); return; }
+    }
+    this._itemList.add(String(data), wanted);
+  }
+  clearData(format) {
+    if (format === undefined) { this._items = this._items.filter(item => item.kind !== "string"); }
+    else {
+      const wanted = String(format).toLowerCase();
+      this._items = this._items.filter(item => !(item.kind === "string" && item.type === wanted));
+    }
+    this._syncFiles();
+    this._itemList = new DataTransferItemList(this);
+    for (let i = 0; i < this._items.length; i++) this._itemList[i] = this._items[i];
+  }
+  setDragImage() {}
+  get [Symbol.toStringTag]() { return "DataTransfer"; }
 };
 // A FormData value keeps Blob/File objects as-is (the multipart serializer reads
 // their bytes); every other value is coerced to a string per the Fetch spec.
