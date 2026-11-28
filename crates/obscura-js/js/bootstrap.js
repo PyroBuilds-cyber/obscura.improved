@@ -4743,6 +4743,10 @@ class Element extends Node {
     return cache[name];
   }
   click() {
+    // HTML's click-in-progress flag: a click() call made by a click listener
+    // must not recursively activate the same element. The flag lasts only for
+    // the synchronous dispatch, so later calls in the same task still work.
+    if (this.__obscuraClickInProgress) return;
     // A label activating this control on behalf of a real input event passes a
     // private token so the forwarded events stay trusted. Read from arguments
     // to keep click.length at 0, as in a real browser.
@@ -4796,7 +4800,13 @@ class Element extends Node {
     }
     const _clickEvent = new MouseEvent("click", {bubbles: true, cancelable: true});
     if (_trusted) globalThis.__obscura_markTrusted(_clickEvent);
-    const cancelled = !_domEventDispatch(this, _clickEvent);
+    let cancelled;
+    this.__obscuraClickInProgress = true;
+    try {
+      cancelled = !_domEventDispatch(this, _clickEvent);
+    } finally {
+      this.__obscuraClickInProgress = false;
+    }
     if (cancelled) {
       if (_radioStates) { for (let i = 0; i < _radioStates.length; i++) _setInputChecked(_radioStates[i][0], _radioStates[i][1]); }
       else if (_checkable) { _setInputChecked(this, _oldChecked); _setInputIndeterminate(this, _oldIndeterminate); }

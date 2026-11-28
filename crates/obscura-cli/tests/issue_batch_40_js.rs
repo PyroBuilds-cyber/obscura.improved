@@ -166,6 +166,15 @@ fn document_dir_reflects_auto_and_direction_follows_the_cascade() {
 }
 
 #[test]
+fn click_in_progress_flag_stops_recursive_click_activation() {
+    let value = eval_stdout(
+        "<button id=b>click</button>",
+        "(function(){var b=document.getElementById('b');var n=0;b.addEventListener('click',function(){n++;b.click()});b.click();return String(n)})()",
+    );
+    assert_eq!(value, "1");
+}
+
+#[test]
 fn rtl_document_renders_inline_content_on_the_right() {
     let html = "<html dir=rtl><body style='margin:0'><div style='width:300px'><span id=s>hello</span></div><div dir=ltr><span id=l>hello</span></div></body></html>";
     let value = eval_stdout(
