@@ -765,3 +765,62 @@ async fn radio_release_selects_only_the_target_in_its_group() {
         "the newly selected radio alone receives activation events"
     );
 }
+
+// Issue #1594: a mouse move must fire the pointer family (and enter/leave on
+// each entered or exited ancestor), not only mouseover/mouseenter/mousemove.
+#[tokio::test(flavor = "current_thread")]
+async fn mouse_move_dispatches_pointer_events_and_ancestor_enters() {
+    let (mut ctx, sid) = setup().await;
+    evaluate(
+        &mut ctx,
+        2,
+        r#"(() => {
+            const target = document.getElementById('deep-child');
+            const parent = document.getElementById('deep-target');
+            document.elementFromPoint = () => target;
+            globalThis.moveLog = [];
+            for (const [node, label] of [[target, 'target'], [parent, 'parent']]) {
+                for (const type of ['pointerover', 'pointerenter', 'pointermove',
+                                    'pointerout', 'pointerleave', 'mouseover',
+                                    'mouseenter', 'mousemove']) {
+                    node.addEventListener(type, event => moveLog.push(label + ':' + type));
+                }
+            }
+            return true;
+        })()"#,
+        &sid,
+    )
+    .await;
+
+    for (id, y) in [(3, 50.0), (4, 55.0)] {
+        cdp(
+            &mut ctx,
+            id,
+            "Input.dispatchMouseEvent",
+            json!({"type": "mouseMoved", "x": 860.0, "y": y, "button": "none", "buttons": 0}),
+            &sid,
+        )
+        .await;
+    }
+
+    let result = evaluate(&mut ctx, 5, "JSON.stringify(moveLog)", &sid).await;
+    let log: Vec<String> = serde_json::from_str(result["result"]["value"].as_str().unwrap()).unwrap();
+    assert!(log.contains(&"target:pointerover".to_string()), "{log:?}");
+    assert!(log.contains(&"parent:pointerenter".to_string()), "{log:?}");
+    assert!(log.contains(&"target:pointerenter".to_string()), "{log:?}");
+    assert_eq!(
+        log.iter().filter(|entry| *entry == "target:pointerover").count(),
+        1,
+        "pointerover must not repeat while the target is unchanged: {log:?}"
+    );
+    assert_eq!(
+        log.iter().filter(|entry| *entry == "target:pointermove").count(),
+        2,
+        "every move dispatches pointermove: {log:?}"
+    );
+    assert_eq!(
+        log.iter().filter(|entry| *entry == "target:mousemove").count(),
+        2,
+        "every move dispatches mousemove: {log:?}"
+    );
+}
