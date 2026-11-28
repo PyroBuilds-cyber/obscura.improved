@@ -352,6 +352,33 @@ fn base_font_database(load_emoji: bool) -> &'static FontDatabase {
         BASE_FONT_DATABASE_BUILDS.fetch_add(1, Ordering::Relaxed);
 
         let mut database = cosmic_text::fontdb::Database::new();
+        // The bundled faces cover Latin, but a browser screenshot must not
+        // turn CJK, Hangul, or other system-covered scripts into tofu (#606).
+        // fontdb mmaps system files and only parses metadata here; the glyph
+        // data is paged in when shaping actually selects a fallback face.
+        database.load_system_fonts();
+        // Keep the bundled Latin and color-emoji faces authoritative. System
+        // copies of their families have different metrics and can win a
+        // fontdb family lookup, while system emoji faces can mask the bundled
+        // color bitmap. Prune only those conflicts; CJK and other fallback
+        // families stay.
+        let conflicts: Vec<_> = database
+            .faces()
+            .filter(|face| {
+                face.families.iter().any(|(name, _)| {
+                    let name = name.to_ascii_lowercase();
+                    name.contains("emoji")
+                        || matches!(
+                            name.as_str(),
+                            "liberation sans" | "liberation serif" | "liberation mono" | "dejavu sans"
+                        )
+                })
+            })
+            .map(|face| face.id)
+            .collect();
+        for id in conflicts {
+            database.remove_face(id);
+        }
         let mut declarations = Vec::new();
         for bytes in [
             SANS_R, SANS_B, SANS_O, SANS_BO, SERIF_R, SERIF_B, SERIF_O, SERIF_BO, MONO_R, MONO_B,
@@ -496,6 +523,16 @@ fn resolve_loaded_font(
         }
     }
     let fallback = resolve_font_family(fam);
+    // Resolve the bundled fallback to a concrete database face. Leaving
+    // `font_id` empty made cosmic-text re-resolve the family name against the
+    // whole database, so an installed same-named host face could change line
+    // breaks even though `bundled_face_metrics` was used for this layout.
+    if let Some(resolved) = loaded
+        .get(&fallback.to_ascii_lowercase())
+        .and_then(|family| select_loaded_face(family, requested_weight, requested_italic))
+    {
+        return resolved;
+    }
     ResolvedFont {
         family: Arc::from(fallback),
         font_id: None,
@@ -1341,6 +1378,35 @@ pub(crate) fn constrained_auto_replaced_size(
     })
 }
 
+/// Keep the bundled color emoji face ahead of the platform's monochrome
+/// symbol/emoji fallbacks. Script fallbacks (CJK, Hangul, ...) still come from
+/// the host so mixed emoji and non-Latin pages do not regress to tofu.
+#[cfg(feature = "paint")]
+struct BundledEmojiFallback;
+
+#[cfg(feature = "paint")]
+impl cosmic_text::Fallback for BundledEmojiFallback {
+    fn common_fallback(&self) -> &'static [&'static str] {
+        &["Noto Color Emoji"]
+    }
+
+    fn forbidden_fallback(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn script_fallback(
+        &self,
+        script: unicode_script::Script,
+        locale: &str,
+    ) -> &'static [&'static str] {
+        <cosmic_text::PlatformFallback as cosmic_text::Fallback>::script_fallback(
+            &cosmic_text::PlatformFallback,
+            script,
+            locale,
+        )
+    }
+}
+
 impl Default for TextEngine {
     fn default() -> Self {
         Self::new()
@@ -1393,7 +1459,15 @@ impl TextEngine {
             }
             cache_web_font_database(fonts, load_emoji, (db, loaded_families))
         };
-        let font_system = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
+        let font_system = if load_emoji {
+            FontSystem::new_with_locale_and_db_and_fallback(
+                "en-US".to_string(),
+                db,
+                BundledEmojiFallback,
+            )
+        } else {
+            FontSystem::new_with_locale_and_db("en-US".to_string(), db)
+        };
         TextEngine {
             font_system,
             loaded_families,

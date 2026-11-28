@@ -20188,6 +20188,32 @@ mod tests {
     }
 
     #[test]
+    fn range_control_paints_track_progress_and_thumb() {
+        let tree = parse_html(
+            r#"<html style="margin:0"><body style="margin:0">
+                <input id=r type=range min=0 max=100 value=50
+                    style="position:absolute;left:0;top:0;width:200px;height:20px">
+            </body></html>"#,
+        );
+        let pixmap = paint_dom(&tree, (200.0, 20.0), None).expect("range pixmap");
+        let track = pixmap.pixel(20, 10).expect("track pixel");
+        let thumb = pixmap.pixel(100, 10).expect("thumb pixel");
+        let remainder = pixmap.pixel(180, 10).expect("remainder pixel");
+        assert!(
+            track.blue() > 200 && track.red() < 40,
+            "left half should be the blue progress track: {track:?}"
+        );
+        assert!(
+            thumb.red() > 240 && thumb.green() > 240 && thumb.blue() > 240,
+            "the 50% thumb should be painted white: {thumb:?}"
+        );
+        assert!(
+            remainder.red() > 200 && remainder.green() > 200 && remainder.blue() > 200,
+            "right of the thumb should retain the light track: {remainder:?}"
+        );
+    }
+
+    #[test]
     fn radial_extent_keywords_keep_circle_and_ellipse_geometry_distinct() {
         let tree = parse_html(
             r#"<html style="margin:0"><body style="margin:0;display:flex">
@@ -21107,10 +21133,13 @@ mod tests {
 
     #[test]
     fn native_controls_use_loaded_font_fallback_for_non_latin_glyphs() {
-        let hanzi_font = synthetic_square_ttf("FixtureHanzi", &[0x4E2D]);
+        // U+0378 is unassigned, so it stays genuinely missing even when the
+        // host has system CJK and private-use fallback fonts.
+        let glyph = '\u{378}';
+        let hanzi_font = synthetic_square_ttf("FixtureHanzi", &[0x0378]);
         let parsed_face = cosmic_text::ttf_parser::Face::parse(&hanzi_font, 0)
             .expect("synthetic hanzi font must parse");
-        let glyph_id = parsed_face.glyph_index('中').expect("U+4E2D glyph index");
+        let glyph_id = parsed_face.glyph_index(glyph).expect("U+0378 glyph index");
         assert!(
             parsed_face.glyph_bounding_box(glyph_id).is_some(),
             "synthetic hanzi glyph must have non-empty outline"
@@ -21130,11 +21159,11 @@ mod tests {
                 line-height:32px;background:white;color:blue}}
                 input::placeholder,textarea::placeholder{{color:blue;opacity:1}}
                 </style>
-                <span id=ref>中</span>
-                <input id=val value="中">
-                <input id=ph placeholder="中">
-                <textarea id=ta placeholder="中"></textarea>
-                <select id=sel><option>中</option></select>
+                <span id=ref>{glyph}</span>
+                <input id=val value="{glyph}">
+                <input id=ph placeholder="{glyph}">
+                <textarea id=ta placeholder="{glyph}"></textarea>
+                <select id=sel><option>{glyph}</option></select>
                 </html>"#
             );
             let tree = parse_html(&html);

@@ -2182,6 +2182,7 @@ dependencies = [
  "swash",
  "taffy",
  "tiny-skia",
+ "unicode-script",
  "ureq",
  "url",
  "usvg",
