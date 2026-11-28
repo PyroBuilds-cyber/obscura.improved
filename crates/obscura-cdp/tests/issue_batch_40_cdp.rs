@@ -166,5 +166,10 @@ async fn issue_batch_40_cdp_regressions() {
             "document.getElementById('r').value + ',' + window.__rangeEvents",
             &session, json!({})).await;
         assert_eq!(changed["result"]["result"]["value"], "76,2", "{changed}");
+
+        let z = evaluate(&mut ws, 22,
+            "document.body.innerHTML='<div id=high style=\"position:absolute;left:0;top:0;width:50px;height:50px;z-index:10\"></div><div id=low style=\"position:absolute;left:0;top:0;width:50px;height:50px;z-index:1\"></div>';document.elementFromPoint(10,10).id",
+            &session, json!({})).await;
+        assert_eq!(z["result"]["result"]["value"], "high", "{z}");
     }).await;
 }
