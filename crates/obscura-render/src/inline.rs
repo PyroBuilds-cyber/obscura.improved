@@ -1724,6 +1724,7 @@ impl TextEngine {
             collector.owner_ranges,
             collector.owner_boxes,
             collector.boundary_events,
+            None,
         )
     }
 
@@ -1780,6 +1781,7 @@ impl TextEngine {
             collector.owner_ranges,
             collector.owner_boxes,
             collector.boundary_events,
+            None,
         )?;
         self.items[index].caret_run = Some((*run.first()?, *run.last()?));
         Some(index)
@@ -1856,6 +1858,7 @@ impl TextEngine {
             collector.owner_ranges,
             collector.owner_boxes,
             collector.boundary_events,
+            white_space_override,
         )
     }
 
@@ -1871,8 +1874,9 @@ impl TextEngine {
         mut owner_ranges: Vec<OwnerTextRange>,
         mut owner_boxes: Vec<InlineOwnerBox>,
         mut boundary_events: Vec<InlineBoundaryEvent>,
+        white_space_override: Option<crate::WhiteSpace>,
     ) -> Option<usize> {
-        let white_space = base.white_space.unwrap_or_default();
+        let white_space = white_space_override.unwrap_or_else(|| base.white_space.unwrap_or_default());
         let layout_wrap = if spans
             .iter()
             .any(|(_, attrs)| attrs.has_layout_emergency_breaks())
