@@ -617,6 +617,7 @@ fn parse_screencast_state(params: &Value, session_id: i64) -> Result<ScreencastS
         frames_in_flight: 0,
         observed_activity_generation: 0,
         autonomous_frame_pending: false,
+        observed_css_animation_active: false,
     })
 }
 
@@ -733,7 +734,7 @@ pub(crate) fn queue_screencast_frame(
         state.clone()
     };
     let attached_session = Some(cdp_session_id.to_string());
-    let (viewport, scroll, raster, activity_generation) = {
+    let (viewport, scroll, raster, activity_generation, css_animation_active) = {
         // An automatic capture must not activate a deferred document's realm.
         let page = ctx
             .get_session_page(&attached_session)
@@ -765,7 +766,10 @@ pub(crate) fn queue_screencast_frame(
             .as_ref()
             .map(|js| js.activity_generation())
             .unwrap_or(0);
-        (viewport, scroll, raster, activity_generation)
+        // Read damage after rasterizing at the current sample. The pre-capture
+        // value can still report an animation that this frame just completed.
+        let css_animation_active = page.prepared_has_active_css_animations();
+        (viewport, scroll, raster, activity_generation, css_animation_active)
     };
     let encoded = encode_screencast_frame(&raster, &state)?;
     use base64::Engine as _;
@@ -778,6 +782,7 @@ pub(crate) fn queue_screencast_frame(
     }
     live.frames_in_flight = live.frames_in_flight.saturating_add(1);
     live.observed_activity_generation = activity_generation;
+    live.observed_css_animation_active = css_animation_active;
     live.autonomous_frame_pending = false;
     ctx.pending_events.push(CdpEvent {
         method: "Page.screencastFrame".into(),
@@ -828,7 +833,10 @@ pub(crate) async fn pump_screencast_frames(ctx: &mut CdpContext) {
             let Some(state) = ctx.screencasts.get_mut(&cdp_session_id) else {
                 continue;
             };
-            if state.observed_activity_generation != activity_generation || css_animation_active {
+            if state.observed_activity_generation != activity_generation
+                || css_animation_active
+                || state.observed_css_animation_active
+            {
                 state.observed_activity_generation = activity_generation;
                 state.autonomous_frame_pending = true;
             }
@@ -3265,7 +3273,7 @@ mod tests {
         handle(
             "navigate",
             &json!({
-                "url": "data:text/html,<html style='margin:0'><head><style>@keyframes hide{from{opacity:1}to{opacity:0}}#cover{width:80px;height:60px;background:red;animation:hide 100ms linear forwards}</style></head><body style='margin:0;background:lime'><div id=cover></div></body></html>",
+                "url": "data:text/html,<html style='margin:0'><head><style>@keyframes hide{from{opacity:1}to{opacity:0}}#cover{width:80px;height:60px;background:red;animation:hide 1000ms linear forwards}</style></head><body style='margin:0;background:lime'><div id=cover></div></body></html>",
                 "waitUntil": "load",
             }),
             &mut ctx,
@@ -3332,7 +3340,7 @@ mod tests {
             .expect("ack frame");
         }
         ctx.pending_events.clear();
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         pump_screencast_frames(&mut ctx).await;
         assert!(
             ctx.pending_events

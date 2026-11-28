@@ -39,6 +39,10 @@ pub(crate) struct ScreencastState {
     /// acknowledgement backpressure. Once capacity returns, the newest page
     /// state is captured instead of losing the change.
     pub autonomous_frame_pending: bool,
+    /// Whether the last pumped frame still had CSS animation damage. This
+    /// keeps one completion frame scheduled after the animation settles and
+    /// its prepared render reports no active animation.
+    pub observed_css_animation_active: bool,
 }
 
 #[derive(Clone, Debug)]

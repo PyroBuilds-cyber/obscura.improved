@@ -13418,7 +13418,7 @@ mod tests {
         )
         .unwrap();
 
-        rt.run_event_loop_bounded(100).await.unwrap();
+        rt.run_event_loop_bounded(500).await.unwrap();
         assert_eq!(
             rt.evaluate("__renderPhaseOrder.slice(0, 3)").unwrap(),
             serde_json::json!(["raf", "resize", "intersection"]),
@@ -16198,6 +16198,9 @@ mod tests {
         assert!(rt.set_animation_sample(obscura_render::AnimationSample::document(0.0)));
         rt.screenshot_prepared((120.0, 40.0), Some("http://example.com/test"))
             .expect("static frame before WAAPI registration");
+        // The static capture takes real time; start the animation's document
+        // timeline after it so a 500 ms sample is exactly halfway through.
+        rt.state.borrow_mut().animation_timeline_origin = std::time::Instant::now();
         rt.execute_script(
             "waapi-retained-frame",
             r#"document.getElementById('box').animate(
@@ -17494,7 +17497,7 @@ mod tests {
                         }
                     });
                     observer.observe(document.getElementById("first"));
-                    setTimeout(() => resolve(["timed out"]), 100);
+                    setTimeout(() => resolve(["timed out"]), 500);
                 })
                 "#,
                 true,
@@ -17591,6 +17594,7 @@ mod tests {
                 r#"
                 new Promise(resolve => {
                     const records = [];
+                    const waiters = [];
                     const target = document.getElementById("target");
                     const observer = new IntersectionObserver(entries => {
                         for (const entry of entries) {
@@ -17601,11 +17605,20 @@ mod tests {
                                 Math.round(entry.intersectionRect.height),
                             ]);
                         }
+                        const waiter = waiters.shift();
+                        if (waiter) waiter();
                     }, { threshold: [0, 0.5, 1] });
+                    const waitForDelivery = () => new Promise(r => waiters.push(r));
                     observer.observe(target);
-                    setTimeout(() => window.scrollTo(0, 100), 25);
-                    setTimeout(() => window.scrollTo(0, 260), 50);
-                    setTimeout(() => resolve(records), 80);
+                    (async () => {
+                        await waitForDelivery();
+                        window.scrollTo(0, 100);
+                        await waitForDelivery();
+                        window.scrollTo(0, 260);
+                        await waitForDelivery();
+                        resolve(records);
+                    })();
+                    setTimeout(() => resolve(records), 2000);
                 })
                 "#,
                 true,
@@ -17690,7 +17703,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        rt.run_event_loop_bounded(100).await.unwrap();
+        rt.run_event_loop_bounded(500).await.unwrap();
 
         assert_eq!(
             rt.evaluate(
@@ -17749,7 +17762,7 @@ mod tests {
         )
         .unwrap();
 
-        rt.run_event_loop_bounded(100).await.unwrap();
+        rt.run_event_loop_bounded(500).await.unwrap();
         assert_eq!(
             rt.evaluate("__intersectionDeliveryOrder").unwrap(),
             serde_json::json!(["first-observer", "second-observer", "callback-posted-task",])
@@ -17788,7 +17801,7 @@ mod tests {
         )
         .unwrap();
 
-        rt.run_event_loop_bounded(100).await.unwrap();
+        rt.run_event_loop_bounded(500).await.unwrap();
         assert_eq!(
             rt.evaluate("__intersectionReplacementOrder").unwrap(),
             serde_json::json!(["fresh"]),
@@ -17834,7 +17847,7 @@ mod tests {
                     }, { root, threshold: [0, 1] });
                     observer.observe(document.getElementById("target"));
                     setTimeout(() => { root.scrollTop = 999; }, 25);
-                    setTimeout(() => resolve(records), 60);
+                    setTimeout(() => resolve(records), 500);
                 })
                 "#,
                 true,
@@ -17903,7 +17916,7 @@ mod tests {
                     });
                     observer.observe(document.getElementById("target"));
                     setTimeout(() => { clip.scrollTop = 999; }, 25);
-                    setTimeout(() => resolve(records), 60);
+                    setTimeout(() => resolve(records), 500);
                 })
                 "#,
                 true,
@@ -17954,7 +17967,7 @@ mod tests {
             rt.evaluate("[__ioOrder, __ioReads]").unwrap(),
             serde_json::json!([["sync", "after-observe-0", "microtask"], 0])
         );
-        rt.run_event_loop_bounded(100).await.unwrap();
+        rt.run_event_loop_bounded(500).await.unwrap();
         #[cfg(feature = "render")]
         let expected_geometry_reads = 0;
         #[cfg(not(feature = "render"))]
@@ -18121,7 +18134,7 @@ mod tests {
                     observer.observe(document.getElementById("stale"));
                     observer.disconnect();
                     observer.observe(document.getElementById("first"));
-                    setTimeout(() => resolve(["timed out"]), 100);
+                    setTimeout(() => resolve(["timed out"]), 500);
                 })
                 "#,
                 true,

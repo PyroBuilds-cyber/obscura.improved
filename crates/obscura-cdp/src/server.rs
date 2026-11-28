@@ -223,7 +223,18 @@ fn control_refusal(
 }
 
 fn refuse_control_connection(mut stream: std::net::TcpStream, refusal: ControlRefusal) {
-    use std::io::Write;
+    use std::io::{Read, Write};
+    // The accept loop classified this connection by peeking its request head,
+    // so those bytes are still unread. Windows sends RST instead of FIN when a
+    // socket closes with unread receive data, which can discard the refusal
+    // response. Drain the nonblocking socket before writing and closing.
+    let mut drain = [0u8; 4096];
+    for _ in 0..8 {
+        match stream.read(&mut drain) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
     let (status, reason) = match &refusal {
         ControlRefusal::Unauthorized => ("401 Unauthorized", "authentication required"),
         ControlRefusal::OversizedHead => (
