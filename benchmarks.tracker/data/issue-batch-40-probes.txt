@@ -1,0 +1,17 @@
+Fetch-eval probe (current binary 6d88948):
+{"docDir":"rtl","htmlDir":"rtl","computedDir":"rtl","fdBody":"------WebKitFormBoundary...\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n------WebKitFormBoundary...--\r\n","fdType":"multipart/form-data; boundary=----WebKitFormBoundary...","beacon":true,"fileSet":"InvalidStateError","fileValue":"","fileCount":0,"preload":"pending","geoPerm":"granted","geoPos":"ok","xpath":"undefined","eventProto":"undefined","navEvent":"undefined","dataFetch":"ERR:AbortError","blobFetch":"ERR:AbortError","filterSupports":false,"backdropSupports":false}
+
+Server log for the beacon:
+GET /probe.html None
+POST /collect b'k=v' application/x-www-form-urlencoded;charset=UTF-8
+
+CDP probe (current binary 6d88948, serve --port 9341):
+protocol version 1.3
+/json/protocol domains 17
+NodeList: {"type":"object","subtype":"array","className":"NodeList","description":"NodeList","objectId":"..."}
+throwOnSideEffect: error (not executed)
+typeof globalThis.__sideEffectRan after the call: "undefined"
+Profiler.start: {"error":{"code":-32601,"message":"start is not supported by Obscura's Profiler domain"}}
+Accessibility.getRootAXNode: {}
+page-level websocket Runtime.evaluate: {"error":{"code":-32601,"message":"No page"}}
+Browser.close: {"result":{}}

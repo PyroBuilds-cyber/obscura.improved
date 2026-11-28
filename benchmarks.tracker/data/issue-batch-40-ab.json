@@ -1,0 +1,345 @@
+{
+  "meta": {
+    "generated_at": "2026-11-28T03:41:08.400600+00:00",
+    "fixture": "http://127.0.0.1:53972/issue-audit-dom.html",
+    "fixture_pages": 96,
+    "fixture_sha256": "d4e83784f41fe347613308ade1b88cca0a47c9825e08d2bfab568cfe6ea3dcf9",
+    "current_binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+    "current_sha256": "3ed478277daab89623fa41d9de90bc70e06af0a0768e15694d547c11b3037e5b",
+    "current_worker": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura-worker.exe",
+    "current_worker_sha256": "e8cdecc3d58448b6a4fa233e02e01943ba9b87c28d5b58b3e2400bd8cac8c8bd",
+    "baseline_binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+    "baseline_sha256": "d06a70bd6c1a101fcfacd7670737701493db7f88aaee38c0f1c6610de845e19c",
+    "baseline_worker": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura-worker.exe",
+    "baseline_worker_sha256": "dbc032bcd7be7565e58bcf8f0617d88ca1eacdd77ff4a2510d8d0684ebe50fe2",
+    "rounds": 7,
+    "command": "obscura scrape <96 local fixture URLs> --concurrency 1 --timeout 30 --format json --quiet --allow-private-network",
+    "probe_command": "obscura fetch <fixture> --dump text --allow-private-network --wait 0 --timeout 30 --quiet",
+    "sampling": "process tree every 10 ms; CPU=GetProcessTimes sum, RSS=WorkingSetSize sum",
+    "order": "alternating current/pre-audit by round parity; warmups not recorded",
+    "expected_current_marker": "selected=1;multiple=2;owner=root;viewport=root",
+    "baseline_expected_marker": "absent (pre-audit binary lacks selectedOptions and SVG owner/viewport)"
+  },
+  "probe": {
+    "pre-audit": {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+      "exit": 0,
+      "marker_ok": true,
+      "text": "Alpha Beta A B C\nselected=1;multiple=2;owner=root;viewport=root",
+      "stderr": ""
+    },
+    "current": {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+      "exit": 0,
+      "marker_ok": true,
+      "text": "Alpha Beta A B C\nselected=1;multiple=2;owner=root;viewport=root",
+      "stderr": ""
+    }
+  },
+  "warmups": {
+    "pre-audit": {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+      "exit": 0,
+      "wall_s": 1.736362,
+      "cpu_s": 1.09375,
+      "peak_rss_mb": 61.5117,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": ""
+    },
+    "current": {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+      "exit": 0,
+      "wall_s": 1.592601,
+      "cpu_s": 0.859375,
+      "peak_rss_mb": 32.4688,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": ""
+    }
+  },
+  "runs": [
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+      "exit": 0,
+      "wall_s": 1.313203,
+      "cpu_s": 1.09375,
+      "peak_rss_mb": 32.7383,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 1,
+      "order": true,
+      "variant": "current"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+      "exit": 0,
+      "wall_s": 1.061209,
+      "cpu_s": 1.03125,
+      "peak_rss_mb": 32.6406,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 1,
+      "order": false,
+      "variant": "pre-audit"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.948807,
+      "cpu_s": 0.828125,
+      "peak_rss_mb": 32.4531,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 2,
+      "order": false,
+      "variant": "pre-audit"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.978132,
+      "cpu_s": 0.90625,
+      "peak_rss_mb": 32.7539,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 2,
+      "order": true,
+      "variant": "current"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.955333,
+      "cpu_s": 0.890625,
+      "peak_rss_mb": 32.6328,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 3,
+      "order": true,
+      "variant": "current"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.964565,
+      "cpu_s": 0.828125,
+      "peak_rss_mb": 32.6406,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 3,
+      "order": false,
+      "variant": "pre-audit"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.965234,
+      "cpu_s": 0.828125,
+      "peak_rss_mb": 32.7812,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 4,
+      "order": false,
+      "variant": "pre-audit"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.92603,
+      "cpu_s": 0.8125,
+      "peak_rss_mb": 32.6484,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 4,
+      "order": true,
+      "variant": "current"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.939902,
+      "cpu_s": 0.875,
+      "peak_rss_mb": 32.5664,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 5,
+      "order": true,
+      "variant": "current"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.925001,
+      "cpu_s": 0.90625,
+      "peak_rss_mb": 32.7383,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 5,
+      "order": false,
+      "variant": "pre-audit"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.93836,
+      "cpu_s": 0.84375,
+      "peak_rss_mb": 32.6211,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 6,
+      "order": false,
+      "variant": "pre-audit"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.919389,
+      "cpu_s": 0.890625,
+      "peak_rss_mb": 32.8086,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 6,
+      "order": true,
+      "variant": "current"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+      "exit": 0,
+      "wall_s": 1.007847,
+      "cpu_s": 0.9375,
+      "peak_rss_mb": 32.6328,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 7,
+      "order": true,
+      "variant": "current"
+    },
+    {
+      "binary": "C:\\Users\\Public\\Documents\\plans\\.tmp\\obscura-40-baseline\\obscura.exe",
+      "exit": 0,
+      "wall_s": 0.953539,
+      "cpu_s": 0.875,
+      "peak_rss_mb": 32.6719,
+      "peak_processes": 2,
+      "result_count": 96,
+      "task_errors": 0,
+      "first_error": null,
+      "stderr": "",
+      "round": 7,
+      "order": false,
+      "variant": "pre-audit"
+    }
+  ],
+  "summary": {
+    "pre-audit": {
+      "wall_s": 0.953539,
+      "wall_min_s": 0.925001,
+      "wall_max_s": 1.061209,
+      "cpu_s": 0.84375,
+      "peak_rss_mb": 32.6406,
+      "runs": 7,
+      "result_count": 96,
+      "task_errors": 0
+    },
+    "current": {
+      "wall_s": 0.955333,
+      "wall_min_s": 0.919389,
+      "wall_max_s": 1.313203,
+      "cpu_s": 0.890625,
+      "peak_rss_mb": 32.6484,
+      "runs": 7,
+      "result_count": 96,
+      "task_errors": 0
+    }
+  },
+  "deltas_pct": {
+    "wall_s": -0.188,
+    "cpu_s": -5.556,
+    "peak_rss_mb": -0.024
+  },
+  "paired_deltas": {
+    "wall_s": {
+      "median_current_minus_pre_audit": 0.014901,
+      "median_pct_of_pre_audit": 1.611,
+      "values": [
+        0.251994,
+        0.029325,
+        -0.009232,
+        -0.039204,
+        0.014901,
+        -0.018971,
+        0.054308
+      ]
+    },
+    "cpu_s": {
+      "median_current_minus_pre_audit": 0.0625,
+      "median_pct_of_pre_audit": 6.061,
+      "values": [
+        0.0625,
+        0.078125,
+        0.0625,
+        -0.015625,
+        -0.03125,
+        0.046875,
+        0.0625
+      ]
+    },
+    "peak_rss_mb": {
+      "median_current_minus_pre_audit": -0.0078,
+      "median_pct_of_pre_audit": -0.024,
+      "values": [
+        0.0977,
+        0.3008,
+        -0.0078,
+        -0.1328,
+        -0.1719,
+        0.1875,
+        -0.0391
+      ]
+    }
+  }
+}
