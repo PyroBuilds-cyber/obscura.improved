@@ -78,10 +78,12 @@ fn file_input_rejects_nonempty_value_and_reads_the_file_list() {
 fn request_serializes_a_formdata_body_with_its_boundary() {
     let value = eval_stdout(
         "<p>formdata</p>",
-        "(async()=>{var f=new FormData();f.append('k','v');var r=new Request('http://example.test/x',{method:'POST',body:f});var b=await r.text();return JSON.stringify({b:b.indexOf('name=\"k\"')>=0,t:r.headers.get('content-type')})})()",
+        "(async()=>{var f=new FormData();f.append('k','v');var r=new Request('http://example.test/x',{method:'POST',body:f});var b=await r.text();var pr=await new Request('http://example.test/x',{method:'POST',body:f}).formData();var p=[...pr.entries()].map(e=>e[0]+'='+e[1]).join(',');var ur=await new Request('http://example.test/x',{method:'POST',body:new URLSearchParams('a=1')}).formData();var u=[...ur.entries()].map(e=>e[0]+'='+e[1]).join(',');return JSON.stringify({b:b.indexOf('name=\"k\"')>=0,t:r.headers.get('content-type'),p:p,u:u})})()",
     );
     assert!(value.contains("\"b\":true"), "{value}");
     assert!(value.contains("multipart/form-data; boundary="), "{value}");
+    assert!(value.contains("\"p\":\"k=v\""), "{value}");
+    assert!(value.contains("\"u\":\"a=1\""), "{value}");
 }
 
 fn capture_beacon(expression: impl FnOnce(std::net::SocketAddr) -> String) -> String {

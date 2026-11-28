@@ -8970,6 +8970,67 @@ function _formDataToMultipart(fd) {
 
 // Coerce a fetch()/XHR body into the bytes op_fetch_url expects, attaching a
 // Content-Type header for body types that need one (FormData, URLSearchParams).
+function _findBytes(haystack, needle, from) {
+  outer: for (let i = Math.max(0, from); i <= haystack.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function _appendMultipartPart(fd, bytes, start, end) {
+  let headerEnd = -1;
+  for (let i = start; i + 3 < end; i++) {
+    if (bytes[i] === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10) {
+      headerEnd = i;
+      break;
+    }
+  }
+  if (headerEnd < 0) return;
+  const headers = new TextDecoder().decode(bytes.subarray(start, headerEnd));
+  const name = /name="([^"]*)"/i.exec(headers);
+  if (!name) return;
+  const contentStart = headerEnd + 4;
+  const filename = /filename="([^"]*)"/i.exec(headers);
+  if (filename) {
+    const type = /content-type:\s*([^\r\n]+)/i.exec(headers);
+    const blob = new Blob([bytes.subarray(contentStart, end)], {
+      type: type ? type[1].trim() : 'application/octet-stream',
+    });
+    fd.append(name[1], blob, filename[1]);
+  } else {
+    fd.append(name[1], new TextDecoder().decode(bytes.subarray(contentStart, end)));
+  }
+}
+
+// Parse the multipart body a Request already serialized. Byte-level slicing
+// keeps file parts intact; only headers and text fields are decoded. O(n) over
+// the body, with a small boundary scan.
+function _parseMultipartFormData(bytes, boundary) {
+  const encoder = new TextEncoder();
+  const first = encoder.encode('--' + boundary);
+  if (bytes.length < first.length) throw new TypeError('Could not parse content as FormData.');
+  for (let i = 0; i < first.length; i++) {
+    if (bytes[i] !== first[i]) throw new TypeError('Could not parse content as FormData.');
+  }
+  const fd = new FormData();
+  let partStart = first.length;
+  if (bytes[partStart] === 13 && bytes[partStart + 1] === 10) partStart += 2;
+  const delimiter = encoder.encode('\r\n--' + boundary);
+  while (partStart <= bytes.length) {
+    const next = _findBytes(bytes, delimiter, partStart);
+    if (next < 0) break;
+    _appendMultipartPart(fd, bytes, partStart, next);
+    let cursor = next + delimiter.length;
+    if (bytes[cursor] === 45 && bytes[cursor + 1] === 45) break;
+    if (bytes[cursor] === 13 && bytes[cursor + 1] === 10) cursor += 2;
+    partStart = cursor;
+  }
+  return fd;
+}
+
 function _serializeBody(initBody, headers, synthesizeContentType = true) {
   if (initBody == null || initBody === '') return new Uint8Array(0);
   if (initBody instanceof FormData) {
@@ -9554,6 +9615,19 @@ if (typeof Request === 'undefined') {
     }
     async text() { return this.body ? new TextDecoder().decode(this.body) : ''; }
     async json() { return JSON.parse(await this.text()); }
+    async formData() {
+      const ct = (this.headers.get('content-type') || '').trim();
+      if (/^application\/x-www-form-urlencoded(?:;|$)/i.test(ct)) {
+        const fd = new FormData();
+        for (const [name, value] of new URLSearchParams(await this.text())) fd.append(name, value);
+        return fd;
+      }
+      const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(ct);
+      if (!/^multipart\/form-data/i.test(ct) || !boundary) {
+        throw new TypeError('Could not parse content as FormData.');
+      }
+      return _parseMultipartFormData(this.body || new Uint8Array(0), boundary[1] || boundary[2]);
+    }
     async arrayBuffer() {
       if (!this.body) return new ArrayBuffer(0);
       return this.body.buffer.slice(this.body.byteOffset, this.body.byteOffset + this.body.byteLength);
