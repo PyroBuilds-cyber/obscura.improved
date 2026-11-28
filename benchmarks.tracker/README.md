@@ -30,6 +30,7 @@ used the same build flags and the same machine.
 | 10 | [Exploratory early runs](05-exploratory-runs.md) | mixed | archived, not used for a phase claim | `data/exploratory-*.json` |
 | 11 | [Real static/SSR lazy-vs-eager A/B](06-real-static-ssr-ab.md) | wall / CPU / RSS / parity | wall neutral; CPU −12.2% c1, −4.6% c4; 11/11 content parity | `data/phase-1.3-real-static-ssr-stable11-7round.json` |
 | 12 | [Issue-audit DOM fixes — local A/B](07-issue-audit-dom-ab.md) | wall / CPU / RSS / functional gate | current wall 4.98% slower, CPU equal, RSS 1.33% higher; 96/96 results, 0 errors; wall within ±10% noise | `data/issue-audit-dom-ab.json` |
+| 13 | [Issue-audit follow-up — local A/B](08-issue-audit-followup-ab.md) | wall / CPU / RSS / functional gates | current wall 4.14% slower by medians (paired +2.02%), CPU median −9.26% (paired +3.39%, unstable), RSS 0.92% higher (about +1% paired); 96/96 results, 0 errors; four new fix gates 6/6 | `data/issue-audit-followup-ab.json` |
 
 ## What “benchmark” means here
 
