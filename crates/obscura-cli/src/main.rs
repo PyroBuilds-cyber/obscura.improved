@@ -1170,6 +1170,31 @@ fn lazy_js_enabled() -> bool {
         .unwrap_or(true)
 }
 
+/// Evaluate a fetch `--eval` expression with promise adoption.
+///
+/// `obscura fetch --eval` used the synchronous evaluator, so an expression that
+/// returned a Promise was serialized before it settled and printed `{}`
+/// (issue #1627). The worker path already awaits promises; this gives the
+/// one-shot fetch path the same semantics while keeping the navigation budget
+/// as the upper bound.
+async fn evaluate_fetch_expression(
+    page: &mut Page,
+    expression: &str,
+    timeout_secs: u64,
+) -> serde_json::Value {
+    let timeout_ms = timeout_secs.saturating_mul(1000).max(1);
+    match page
+        .evaluate_for_cdp_with_timeout(expression, true, true, timeout_ms)
+        .await
+    {
+        Ok(info) if info.thrown => serde_json::Value::Null,
+        Ok(info) => info
+            .value
+            .unwrap_or_else(|| serde_json::Value::String(info.description)),
+        Err(_) => serde_json::Value::Null,
+    }
+}
+
 async fn run_fetch(
     url_str: &str,
     dump: Option<DumpFormat>,
@@ -1387,7 +1412,7 @@ async fn run_fetch(
         if let Some(ref expr) = eval {
             // Bound the eval by the same budget as navigation so a runaway
             // expression (infinite loop, never-settling sync work) cannot hang.
-            let result = page.evaluate_with_timeout(expr, Duration::from_secs(timeout_secs));
+            let result = evaluate_fetch_expression(&mut page, expr, timeout_secs).await;
 
             // A bare --eval (no --selector, --dump, or --screenshot) returns the
             // eval value directly, so synchronous expressions
@@ -1512,7 +1537,7 @@ async fn run_fetch(
             if eval_at_capture_boundary {
                 if let Some(ref expr) = eval {
                     deferred_eval_output =
-                        Some(page.evaluate_with_timeout(expr, Duration::from_secs(timeout_secs)));
+                        Some(evaluate_fetch_expression(&mut page, expr, timeout_secs).await);
                 }
             }
             let capture_state = deferred_eval_output.as_ref().map(|_| {
