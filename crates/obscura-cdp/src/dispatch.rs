@@ -276,6 +276,11 @@ impl CdpContext {
         self.page_counter += 1;
         let page_id = format!("page-{}", self.page_counter);
         let mut page = Page::new(page_id.clone(), context);
+        // CDP is a browser protocol: a client navigates and may capture a
+        // screenshot, PDF or screencast at any point afterwards. Keep Chromium's
+        // eager image/font loading. DOM/text embedders opt out at Page level;
+        // OBSCURA_RENDER_INTENT=0 remains the diagnostic override.
+        page.set_render_intent(true);
         page.navigate_blank();
         self.pages.push(page);
         self.current_loader_ids

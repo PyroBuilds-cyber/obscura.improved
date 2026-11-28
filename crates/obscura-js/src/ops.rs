@@ -138,6 +138,15 @@ impl CachedNetworkResponseBody {
             Self::Encoded(body) => Some(body.body.into_bytes()),
         }
     }
+
+    /// Bytes this entry keeps resident, without decoding it. Base64 entries are
+    /// counted by their stored string length, which is the conservative side.
+    pub fn retained_len(&self) -> usize {
+        match self {
+            Self::Raw { bytes, .. } | Self::Bytes { bytes, .. } => bytes.len(),
+            Self::Encoded(body) => body.body.len(),
+        }
+    }
 }
 
 /// A network request made from page JS (fetch()/XHR/dynamic resource) recorded
@@ -551,6 +560,9 @@ pub struct ObscuraState {
     pub runtime_exception_counter: u64,
     pub network_response_bodies: HashMap<String, CachedNetworkResponseBody>,
     pub network_response_body_order: VecDeque<String>,
+    /// Resident bytes across `network_response_bodies`, bounded by
+    /// `OBSCURA_NETWORK_BODY_BUFFER_TOTAL_BYTES`.
+    pub network_response_body_bytes: usize,
     // Absolute URLs requested via JS fetch() / XHR (op_fetch_url), in request
     // order. Surfaced by `--dump assets` so resources pulled in by script, not
     // just static DOM attributes, are listed (issue #301).
@@ -851,6 +863,7 @@ impl ObscuraState {
             runtime_exception_counter: 0,
             network_response_bodies: HashMap::new(),
             network_response_body_order: VecDeque::new(),
+            network_response_body_bytes: 0,
             fetched_urls: Vec::new(),
             js_network_events: Vec::new(),
             pending_frames: Vec::new(),
@@ -1066,6 +1079,16 @@ fn response_body_byte_limit() -> usize {
         .unwrap_or(2 * 1024 * 1024)
 }
 
+/// Resident budget for all retained bodies in one realm. The entry and per-body
+/// limits alone allow 128 x 2 MiB (256 MiB) per page; this keeps the cache
+/// useful for DevTools while bounding that worst case.
+fn response_body_total_limit() -> usize {
+    std::env::var("OBSCURA_NETWORK_BODY_BUFFER_TOTAL_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(32 * 1024 * 1024)
+}
+
 fn record_js_network_completion(
     state: &RefCell<OpState>,
     event: JsNetworkEvent,
@@ -1084,12 +1107,34 @@ pub(crate) fn record_network_completion(
 ) {
     let max_entries = response_body_entry_limit();
     let max_bytes = response_body_byte_limit();
-    if max_entries > 0 && max_bytes > 0 && event.body_size <= max_bytes {
-        gs.network_response_bodies.insert(event.request_id.clone(), body(&event));
+    let max_total = response_body_total_limit();
+    if max_entries > 0 && max_bytes > 0 && max_total > 0 && event.body_size <= max_bytes {
+        let stored = body(&event);
+        let stored_len = stored.retained_len();
+        if let Some(previous) = gs
+            .network_response_bodies
+            .insert(event.request_id.clone(), stored)
+        {
+            gs.network_response_body_bytes = gs
+                .network_response_body_bytes
+                .saturating_sub(previous.retained_len());
+        }
+        gs.network_response_body_order
+            .retain(|id| id != &event.request_id);
         gs.network_response_body_order.push_back(event.request_id.clone());
-        while gs.network_response_body_order.len() > max_entries {
-            if let Some(oldest) = gs.network_response_body_order.pop_front() {
-                gs.network_response_bodies.remove(&oldest);
+        gs.network_response_body_bytes = gs
+            .network_response_body_bytes
+            .saturating_add(stored_len);
+        while gs.network_response_body_order.len() > max_entries
+            || gs.network_response_body_bytes > max_total
+        {
+            let Some(oldest) = gs.network_response_body_order.pop_front() else {
+                break;
+            };
+            if let Some(body) = gs.network_response_bodies.remove(&oldest) {
+                gs.network_response_body_bytes = gs
+                    .network_response_body_bytes
+                    .saturating_sub(body.retained_len());
             }
         }
     }
@@ -1144,6 +1189,27 @@ mod retained_body_tests {
         let body = state.network_response_bodies.remove("two").unwrap();
         assert_eq!(body.decoded().body, "AP+A");
         assert_eq!(body.into_bytes().unwrap(), [0, 255, 128]);
+    }
+
+    #[test]
+    fn total_byte_budget_evicts_the_oldest_body() {
+        let previous = std::env::var("OBSCURA_NETWORK_BODY_BUFFER_TOTAL_BYTES").ok();
+        std::env::set_var("OBSCURA_NETWORK_BODY_BUFFER_ENTRIES", "8");
+        std::env::set_var("OBSCURA_NETWORK_BODY_BUFFER_BYTES", "100");
+        std::env::set_var("OBSCURA_NETWORK_BODY_BUFFER_TOTAL_BYTES", "6");
+        let mut state = ObscuraState::new();
+        for id in ["one", "two", "three"] {
+            record_network_completion(&mut state, event(id, 3), |_| {
+                CachedNetworkResponseBody::raw(&[1, 2, 3], None)
+            });
+        }
+        assert_eq!(state.network_response_bodies.len(), 2);
+        assert!(!state.network_response_bodies.contains_key("one"));
+        assert_eq!(state.network_response_body_bytes, 6);
+        match previous {
+            Some(value) => std::env::set_var("OBSCURA_NETWORK_BODY_BUFFER_TOTAL_BYTES", value),
+            None => std::env::remove_var("OBSCURA_NETWORK_BODY_BUFFER_TOTAL_BYTES"),
+        }
     }
 }
 

@@ -2128,6 +2128,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "image",
  "obscura-browser",
  "obscura-dom",
  "obscura-net",
@@ -2171,6 +2172,7 @@ dependencies = [
  "base64",
  "cosmic-text",
  "cssparser",
+ "fast_image_resize",
  "image",
  "log",
  "obscura-dom",

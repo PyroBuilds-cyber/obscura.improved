@@ -8,7 +8,7 @@ mod pool;
 use clap::{Parser, Subcommand};
 use obscura_browser::{BrowserContext, Page};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command as TokioCommand;
+use tokio::process::{Child, ChildStdin, ChildStdout, Command as TokioCommand};
 use tokio::time::{timeout, Duration};
 
 #[derive(Parser)]
@@ -1307,6 +1307,13 @@ async fn run_fetch(
         });
     }
 
+    #[cfg(feature = "render")]
+    if screenshot.is_some() {
+        // Capture callers expect navigation to prefetch what the first paint
+        // needs. DOM/text callers leave intent off and skip that work.
+        page.set_render_intent(true);
+    }
+
     match timeout(
         Duration::from_secs(timeout_secs),
         page.navigate_with_wait(url_str, wait_condition),
@@ -2039,6 +2046,206 @@ fn extract_readable_text(dom: &obscura_dom::DomTree, node_id: obscura_dom::NodeI
     result
 }
 
+const SCRAPE_PAGES_PER_WORKER: usize = 64;
+
+struct ScrapeWorker {
+    child: Child,
+    stdin: ChildStdin,
+    reader: BufReader<ChildStdout>,
+    served: usize,
+}
+
+impl ScrapeWorker {
+    async fn request(&mut self, command: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let mut line = serde_json::to_string(command).map_err(|error| error.to_string())?;
+        line.push('\n');
+        self.stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|_| "Write failed".to_string())?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|_| "Write failed".to_string())?;
+
+        let mut response_line = String::new();
+        let bytes = self
+            .reader
+            .read_line(&mut response_line)
+            .await
+            .map_err(|_| "Read failed".to_string())?;
+        if bytes == 0 {
+            return Err("Read failed".to_string());
+        }
+
+        let response: serde_json::Value = serde_json::from_str(response_line.trim())
+            .unwrap_or_else(|_| serde_json::json!({"ok": false}));
+        if !response["ok"].as_bool().unwrap_or(false) {
+            return Err(response["error"]
+                .as_str()
+                .unwrap_or("worker command failed")
+                .to_string());
+        }
+        Ok(response["result"].clone())
+    }
+
+    async fn terminate(mut self) {
+        let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
+    }
+
+    async fn shutdown(mut self, timeout_duration: Duration) {
+        let _ = timeout(timeout_duration, async {
+            let command = serde_json::json!({"cmd": "shutdown"});
+            let _ = self.request(&command).await;
+            let _ = self.child.wait().await;
+        })
+        .await;
+        let _ = self.child.kill().await;
+    }
+}
+
+fn spawn_scrape_worker(
+    worker_path: &std::path::Path,
+    proxy: Option<&str>,
+    stealth: bool,
+    obey_robots: bool,
+    user_agent: Option<&str>,
+) -> Result<ScrapeWorker, String> {
+    let mut child = TokioCommand::new(worker_path)
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .env("OBSCURA_PROXY", proxy.unwrap_or(""))
+        .env("OBSCURA_STEALTH", if stealth { "1" } else { "" })
+        .env("OBSCURA_OBEY_ROBOTS", if obey_robots { "1" } else { "" })
+        .env("OBSCURA_USER_AGENT", user_agent.unwrap_or(""))
+        .spawn()
+        .map_err(|error| format!("Failed to spawn worker: {error}"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed to open worker stdin".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to open worker stdout".to_string())?;
+    Ok(ScrapeWorker {
+        child,
+        stdin,
+        reader: BufReader::new(stdout),
+        served: 0,
+    })
+}
+
+struct ScrapePool {
+    workers: tokio::sync::Mutex<Vec<ScrapeWorker>>,
+    worker_path: std::path::PathBuf,
+    proxy: Option<String>,
+    stealth: bool,
+    obey_robots: bool,
+    user_agent: Option<String>,
+    shutdown_timeout: Duration,
+}
+
+impl ScrapePool {
+    fn new(
+        worker_path: std::path::PathBuf,
+        size: usize,
+        proxy: Option<String>,
+        stealth: bool,
+        obey_robots: bool,
+        user_agent: Option<String>,
+        shutdown_timeout: Duration,
+    ) -> Result<Self, String> {
+        // Spawn the initial workers concurrently. A serial loop pays process
+        // creation latency once per worker before the first URL starts; the
+        // spawns are independent, so overlapping them shortens the pool's
+        // cold-start window without changing the pool size or policy.
+        let spawned: Vec<Result<ScrapeWorker, String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..size)
+                .map(|_| {
+                    scope.spawn(|| {
+                        spawn_scrape_worker(
+                            &worker_path,
+                            proxy.as_deref(),
+                            stealth,
+                            obey_robots,
+                            user_agent.as_deref(),
+                        )
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.join().unwrap_or_else(|_| {
+                        Err("scrape worker spawn thread panicked".to_string())
+                    })
+                })
+                .collect()
+        });
+
+        let mut workers = Vec::with_capacity(size);
+        let mut last_error = None;
+        for result in spawned {
+            match result {
+                Ok(worker) => workers.push(worker),
+                Err(error) => {
+                    // Keep the workers that did start. acquire() can retry the
+                    // spawn for a later URL instead of failing the whole crawl.
+                    tracing::warn!("scrape worker failed to start: {error}");
+                    last_error = Some(error);
+                }
+            }
+        }
+        if workers.is_empty() {
+            return Err(last_error.unwrap_or_else(|| "no scrape workers started".to_string()));
+        }
+        Ok(Self {
+            workers: tokio::sync::Mutex::new(workers),
+            worker_path,
+            proxy,
+            stealth,
+            obey_robots,
+            user_agent,
+            shutdown_timeout,
+        })
+    }
+
+    fn spawn(&self) -> Result<ScrapeWorker, String> {
+        spawn_scrape_worker(
+            &self.worker_path,
+            self.proxy.as_deref(),
+            self.stealth,
+            self.obey_robots,
+            self.user_agent.as_deref(),
+        )
+    }
+
+    async fn acquire(&self) -> Result<ScrapeWorker, String> {
+        if let Some(worker) = self.workers.lock().await.pop() {
+            return Ok(worker);
+        }
+        self.spawn()
+    }
+
+    async fn release(&self, worker: ScrapeWorker) {
+        self.workers.lock().await.push(worker);
+    }
+
+    async fn shutdown(&self) {
+        let workers = {
+            let mut guard = self.workers.lock().await;
+            std::mem::take(&mut *guard)
+        };
+        for worker in workers {
+            worker.shutdown(self.shutdown_timeout).await;
+        }
+    }
+}
+
 async fn run_parallel_scrape(
     urls: Vec<String>,
     eval: Option<String>,
@@ -2083,133 +2290,57 @@ async fn run_parallel_scrape(
     }
 
     let eval = Arc::new(eval);
-    let worker_path = Arc::new(worker_path);
     let worker_timeout = Duration::from_secs(timeout_secs);
-    let read_timeout = Duration::from_secs(timeout_secs.min(30));
     let shutdown_timeout = Duration::from_secs(5);
+    let pool = Arc::new(
+        ScrapePool::new(
+            worker_path,
+            concurrency.min(total),
+            proxy,
+            stealth,
+            obey_robots,
+            user_agent,
+            shutdown_timeout,
+        )
+        .map_err(|error| anyhow::anyhow!("Failed to create scrape worker pool: {error}"))?,
+    );
 
     let completed = batch::run_bounded(urls.into_iter().enumerate(), concurrency, |(i, url)| {
         let eval = eval.clone();
-        let worker_path = worker_path.clone();
-        let proxy = proxy.clone();
-        let user_agent = user_agent.clone();
+        let pool = pool.clone();
 
         async move {
             let task_start = Instant::now();
-
-            let mut child = match TokioCommand::new(worker_path.as_ref())
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .env("OBSCURA_PROXY", proxy.as_deref().unwrap_or(""))
-                .env("OBSCURA_STEALTH", if stealth { "1" } else { "" })
-                .env("OBSCURA_OBEY_ROBOTS", if obey_robots { "1" } else { "" })
-                .env("OBSCURA_USER_AGENT", user_agent.as_deref().unwrap_or(""))
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(e) => {
+            let mut worker = match pool.acquire().await {
+                Ok(worker) => worker,
+                Err(error) => {
                     return serde_json::json!({
                         "url": url,
-                        "error": format!("Failed to spawn worker: {}", e),
+                        "error": error,
                         "time_ms": task_start.elapsed().as_millis(),
                     });
                 }
             };
-
-            let mut stdin = match child.stdin.take() {
-                Some(stdin) => stdin,
-                None => {
-                    let _ = timeout(shutdown_timeout, child.kill()).await;
-                    return serde_json::json!({
-                        "url": url,
-                        "error": "Failed to open worker stdin",
-                        "time_ms": task_start.elapsed().as_millis(),
-                    });
-                }
-            };
-            let stdout = match child.stdout.take() {
-                Some(stdout) => stdout,
-                None => {
-                    let _ = timeout(shutdown_timeout, child.kill()).await;
-                    return serde_json::json!({
-                        "url": url,
-                        "error": "Failed to open worker stdout",
-                        "time_ms": task_start.elapsed().as_millis(),
-                    });
-                }
-            };
-            let mut reader = BufReader::new(stdout);
 
             let worker_result: Result<serde_json::Value, String> =
                 match timeout(worker_timeout, async {
-                    let nav_cmd = serde_json::json!({"cmd": "navigate", "url": url});
-                    let mut line = serde_json::to_string(&nav_cmd).unwrap();
-                    line.push('\n');
-                    if stdin.write_all(line.as_bytes()).await.is_err() {
-                        return Err("Write failed".to_string());
-                    }
-                    if stdin.flush().await.is_err() {
-                        return Err("Write failed".to_string());
-                    }
-
-                    let mut resp_line = String::new();
-                    match timeout(read_timeout, reader.read_line(&mut resp_line)).await {
-                        Ok(Ok(bytes)) if bytes > 0 => {}
-                        Ok(Ok(_)) | Ok(Err(_)) => return Err("Read failed".to_string()),
-                        Err(_) => return Err("timeout".to_string()),
-                    };
-
-                    let nav_resp: serde_json::Value = serde_json::from_str(resp_line.trim())
-                        .unwrap_or(serde_json::json!({"ok": false}));
-
-                    if !nav_resp["ok"].as_bool().unwrap_or(false) {
-                        return Err(nav_resp["error"]
-                            .as_str()
-                            .unwrap_or("navigate failed")
-                            .to_string());
-                    }
-
-                    let title = nav_resp["result"]["title"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_string();
+                    let nav_cmd = serde_json::json!({"cmd": "navigate", "url": url.clone()});
+                    let nav_resp = worker.request(&nav_cmd).await?;
+                    let title = nav_resp["title"].as_str().unwrap_or("").to_string();
 
                     let eval_result = if let Some(ref expr) = *eval {
-                        let eval_cmd = serde_json::json!({"cmd": "evaluate", "expression": expr});
-                        let mut line = serde_json::to_string(&eval_cmd).unwrap();
-                        line.push('\n');
-                        if stdin.write_all(line.as_bytes()).await.is_err() {
-                            return Err("Write failed".to_string());
-                        }
-                        if stdin.flush().await.is_err() {
-                            return Err("Write failed".to_string());
-                        }
-
-                        let mut resp_line = String::new();
-                        match timeout(read_timeout, reader.read_line(&mut resp_line)).await {
-                            Ok(Ok(bytes)) if bytes > 0 => {
-                                let resp: serde_json::Value =
-                                    serde_json::from_str(resp_line.trim())
-                                        .unwrap_or(serde_json::json!({"ok": false}));
-                                resp["result"].clone()
-                            }
-                            Ok(Ok(_)) | Ok(Err(_)) => return Err("Read failed".to_string()),
-                            Err(_) => return Err("timeout".to_string()),
-                        }
+                        worker
+                            .request(&serde_json::json!({
+                                "cmd": "evaluate",
+                                "expression": expr,
+                            }))
+                            .await?
                     } else {
                         serde_json::Value::Null
                     };
 
-                    let shutdown_cmd = serde_json::json!({"cmd": "shutdown"});
-                    let mut line = serde_json::to_string(&shutdown_cmd).unwrap();
-                    line.push('\n');
-                    let _ = stdin.write_all(line.as_bytes()).await;
-                    let _ = stdin.flush().await;
-                    let _ = timeout(shutdown_timeout, child.wait()).await;
-
                     Ok(serde_json::json!({
-                        "url": url,
+                        "url": url.clone(),
                         "title": title,
                         "eval": eval_result,
                         "time_ms": task_start.elapsed().as_millis(),
@@ -2223,9 +2354,19 @@ async fn run_parallel_scrape(
                 };
 
             match worker_result {
-                Ok(result) => result,
+                Ok(result) => {
+                    worker.served = worker.served.saturating_add(1);
+                    if worker.served >= SCRAPE_PAGES_PER_WORKER {
+                        // Bound per-process page growth on long crawls. The next
+                        // task creates a replacement worker through acquire().
+                        worker.terminate().await;
+                    } else {
+                        pool.release(worker).await;
+                    }
+                    result
+                }
                 Err(error) => {
-                    let _ = timeout(shutdown_timeout, child.kill()).await;
+                    worker.terminate().await;
                     serde_json::json!({
                         "url": url,
                         "error": error,
@@ -2236,6 +2377,8 @@ async fn run_parallel_scrape(
         }
     })
     .await;
+
+    pool.shutdown().await;
 
     let mut results = Vec::new();
     for result in completed {

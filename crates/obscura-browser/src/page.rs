@@ -276,6 +276,15 @@ pub struct Page {
     /// CSS viewport used by responsive page JavaScript and CDP screenshots.
     /// The physical `screen` fingerprint remains independent.
     pub viewport: (f32, f32),
+    /// Whether the caller intends to capture pixels (screenshot, PDF,
+    /// screencast). Render-resource warmups are prefetch for that path; when
+    /// no capture is requested they only add network latency to navigation.
+    /// `OBSCURA_RENDER_INTENT=1|0` overrides this for A/B and rollback.
+    render_intent: bool,
+    /// Opt-in (`OBSCURA_PHASE_TIMING=1`) phase marks for one navigation and
+    /// settle. Empty and disabled by default; marks are reset per navigation.
+    phase_timing: bool,
+    phase_marks: Vec<(&'static str, std::time::Instant)>,
     /// Optional CDP physical-screen override. This is separate from the CSS
     /// viewport and survives navigation, matching device-metrics emulation.
     screen_size_override: Option<(f32, f32)>,
@@ -331,6 +340,9 @@ pub struct Page {
     pub network_events: Vec<NetworkEvent>,
     response_bodies: std::collections::HashMap<String, CachedNetworkResponseBody>,
     response_body_order: std::collections::VecDeque<String>,
+    /// Resident bytes across `response_bodies`, bounded by
+    /// `OBSCURA_NETWORK_BODY_BUFFER_TOTAL_BYTES`.
+    response_body_bytes: usize,
     network_event_counter: u32,
     pub intercept_enabled: bool,
     pub intercept_block_patterns: Vec<String>,
@@ -1152,6 +1164,9 @@ impl Page {
             default_background_color_override: None,
             encoding: "UTF-8".to_string(),
             content_type: String::new(),
+            render_intent: false,
+            phase_timing: false,
+            phase_marks: Vec::new(),
             document_timeline_origin: std::time::Instant::now(),
             navigation_timing: NavigationTiming::default(),
             navigation_blocked: false,
@@ -1164,6 +1179,7 @@ impl Page {
             network_events: Vec::new(),
             response_bodies: std::collections::HashMap::new(),
             response_body_order: std::collections::VecDeque::new(),
+            response_body_bytes: 0,
             network_event_counter: 0,
             intercept_enabled: false,
             intercept_block_patterns: Vec::new(),
@@ -1180,6 +1196,57 @@ impl Page {
             #[cfg(feature = "stealth")]
             stealth_client,
         }
+    }
+
+    /// Declare that this page will be captured as pixels. Callers that only
+    /// need DOM/text can leave it off and skip render-resource warmups.
+    pub fn set_render_intent(&mut self, wants_render: bool) {
+        self.render_intent = wants_render;
+    }
+
+    /// Effective render intent. An explicit `OBSCURA_RENDER_INTENT` value wins
+    /// so an operator can force warmups on or off without a rebuild.
+    pub fn render_intent(&self) -> bool {
+        match std::env::var("OBSCURA_RENDER_INTENT").ok().as_deref() {
+            Some("1") | Some("true") | Some("yes") | Some("on") => true,
+            Some("0") | Some("false") | Some("no") | Some("off") => false,
+            _ => self.render_intent,
+        }
+    }
+
+    fn begin_phase_timing(&mut self) {
+        self.phase_timing = std::env::var_os("OBSCURA_PHASE_TIMING").is_some();
+        self.phase_marks.clear();
+    }
+
+    fn phase_mark(&mut self, name: &'static str) {
+        if self.phase_timing {
+            self.phase_marks.push((name, std::time::Instant::now()));
+        }
+    }
+
+    /// One machine-readable stderr line per navigation. Intervals are labelled
+    /// by the phase they end at, so `parse_us` is the parse, not the wait after
+    /// it. Disabled unless `OBSCURA_PHASE_TIMING=1`.
+    fn finish_navigation_phase_timing(&mut self, outcome: &str) {
+        if !self.phase_timing || self.phase_marks.is_empty() {
+            return;
+        }
+        let first = self.phase_marks[0].1;
+        let mut line = format!(
+            "OBSCURA_PHASE_TIMING event=nav outcome={outcome} total_us={}",
+            first.elapsed().as_micros()
+        );
+        for pair in self.phase_marks.windows(2) {
+            line.push_str(&format!(
+                " {}_us={}",
+                pair[1].0,
+                pair[1].1.duration_since(pair[0].1).as_micros()
+            ));
+        }
+        line.push_str(&format!(" url={:?}", self.url_string()));
+        eprintln!("{line}");
+        self.phase_marks.clear();
     }
 
     /// Set the end-to-end navigation deadline for this page. This page-scoped
@@ -3343,6 +3410,7 @@ impl Page {
                 }
             }
         }
+        self.finish_navigation_phase_timing(if result.is_ok() { "ok" } else { "error" });
         result
     }
 
@@ -3399,6 +3467,7 @@ impl Page {
             return;
         }
         let settle_started = std::time::Instant::now();
+        self.begin_phase_timing();
         // Pump, then give any frame document that finished fetching a realm of
         // its own. Attaching one runs its scripts, which can start timers,
         // fetches and further frames, so keep alternating until no new frame
@@ -3422,7 +3491,7 @@ impl Page {
                 }
             }
             #[cfg(feature = "render")]
-            {
+            if self.render_intent() {
                 self.queue_pending_render_resources();
             }
             if !self.advance_frames().await {
@@ -3430,7 +3499,7 @@ impl Page {
             }
         }
         #[cfg(feature = "render")]
-        {
+        if self.render_intent() {
             // Timers, fetch completions, and framework commits commonly append
             // images or @font-face rules during settling. Seed those resources
             // here so a following capture remains a fast observation of the
@@ -3447,6 +3516,14 @@ impl Page {
             if remaining_ms != 0 {
                 let _ = self.prepare_screenshot_resources(remaining_ms).await;
             }
+        }
+        if self.phase_timing {
+            eprintln!(
+                "OBSCURA_PHASE_TIMING event=settle total_us={} url={:?}",
+                settle_started.elapsed().as_micros(),
+                self.url_string()
+            );
+            self.phase_marks.clear();
         }
     }
 
@@ -3475,7 +3552,7 @@ impl Page {
     #[doc(hidden)]
     pub async fn run_autonomous_event_loop_turn(&mut self) -> Result<bool, String> {
         #[cfg(feature = "render")]
-        {
+        if self.render_intent() {
             self.queue_pending_render_resources();
         }
         let reached_idle = match self.js.as_mut() {
@@ -3524,7 +3601,9 @@ impl Page {
                 let notified = notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                self.queue_pending_render_resources();
+                if self.render_intent() {
+                    self.queue_pending_render_resources();
+                }
                 if self.has_pending_render_resources() {
                     notified.await;
                     self.drain_render_resource_results();
@@ -3534,7 +3613,9 @@ impl Page {
             }
             // Geometry this turn produced may have missed resources; start
             // their loads now.
-            self.queue_pending_render_resources();
+            if self.render_intent() {
+                self.queue_pending_render_resources();
+            }
             return Ok(reached_idle && !frame_work);
         }
         #[cfg(not(feature = "render"))]
@@ -3686,6 +3767,8 @@ impl Page {
         initial_initiator: Option<&Url>,
         progress: &DocumentProgress,
     ) -> Result<(), PageError> {
+        self.begin_phase_timing();
+        self.phase_mark("start");
         self.sync_history_updates();
         // file:// is a local file read. Every client route (CLI, CDP's
         // Page.navigate/reload/history and Target.createTarget, the MCP
@@ -3885,6 +3968,7 @@ impl Page {
             })
         }).await;
         let (response, was_intercepted) = response?;
+        self.phase_mark("fetch");
         self.navigation_timing.record("responseEnd");
 
         // Keep transport bytes for streams; DevTools decoding happens on read.
@@ -3949,7 +4033,9 @@ impl Page {
         self.url = Some(if response.redirected_from.is_empty() { url.clone() } else { response.url.clone() });
         self.referrer = referrer.to_string();
         self.dom = Some(dom);
+        self.phase_mark("parse");
         self.init_js();
+        self.phase_mark("js_init");
         let author_stylesheets = self.fetch_stylesheets().await;
 
         // Install fetched CSS in native DOM state. Cross-origin bytes must not
@@ -3995,6 +4081,7 @@ impl Page {
                 "delete globalThis.__obscura_registerLinkedStylesheet",
             );
         }
+        self.phase_mark("styles");
         self.document_timeline_origin = std::time::Instant::now();
         #[cfg(feature = "render")]
         if let Some(js) = &self.js {
@@ -4014,13 +4101,14 @@ impl Page {
         // bounded: navigation should not wait indefinitely for decorative
         // resources.
         #[cfg(feature = "render")]
-        {
+        if self.render_intent() {
             let warmup_ms = std::env::var("OBSCURA_RENDER_RESOURCE_WARMUP_MS")
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
                 .unwrap_or(1_000);
             let _ = self.prepare_screenshot_resources(warmup_ms).await;
         }
+        self.phase_mark("warmup");
 
         // Spec: DOMContentLoaded fires AFTER parser-blocking scripts run,
         // not before. Skipping execute_scripts() on the DCL path meant
@@ -4032,9 +4120,10 @@ impl Page {
         // The document's own scripts are the common source of storage writes,
         // so the profile is flushed once they have run, not before.
         self.context.save_local_storage();
+        self.phase_mark("scripts");
 
         #[cfg(feature = "render")]
-        {
+        if self.render_intent() {
             // Page scripts and their bounded post-script event-loop pass can
             // create responsive images, inline styles, and @font-face rules
             // that did not exist during the parser warmup above. Discover them
@@ -4047,6 +4136,7 @@ impl Page {
                 .unwrap_or(1_000);
             let _ = self.prepare_screenshot_resources(warmup_ms).await;
         }
+        self.phase_mark("post_warmup");
 
         self.lifecycle = LifecycleState::DomContentLoaded;
 
@@ -4442,6 +4532,9 @@ impl Page {
     /// by a later drain; they are neither cancelled nor negative-cached.
     #[cfg(feature = "render")]
     pub async fn prepare_screenshot_resources(&mut self, max_ms: u64) -> usize {
+        // An explicit preparation is a declaration of intent: later navigations
+        // and settles on this page should warm the resources they can foresee.
+        self.render_intent = true;
         let started = std::time::Instant::now();
         if max_ms == 0 || self.js.is_none() {
             return 0;
@@ -5094,6 +5187,36 @@ impl Page {
         });
     }
 
+    /// Insert a body and enforce the entry and resident-byte budgets together.
+    /// Re-storing an id replaces its entry instead of duplicating its order slot.
+    fn adopt_response_body(&mut self, request_id: String, body: CachedNetworkResponseBody) {
+        let retained = body.retained_len();
+        if let Some(previous) = self.response_bodies.insert(request_id.clone(), body) {
+            self.response_body_bytes = self
+                .response_body_bytes
+                .saturating_sub(previous.retained_len());
+        }
+        self.response_body_bytes = self.response_body_bytes.saturating_add(retained);
+        self.response_body_order.retain(|id| id != &request_id);
+        self.response_body_order.push_back(request_id);
+        self.evict_response_bodies();
+    }
+
+    fn evict_response_bodies(&mut self) {
+        let max_entries = response_body_entry_limit();
+        let max_total = response_body_total_limit();
+        while self.response_body_order.len() > max_entries || self.response_body_bytes > max_total {
+            let Some(oldest) = self.response_body_order.pop_front() else {
+                break;
+            };
+            if let Some(body) = self.response_bodies.remove(&oldest) {
+                self.response_body_bytes = self
+                    .response_body_bytes
+                    .saturating_sub(body.retained_len());
+            }
+        }
+    }
+
     fn store_response_body_with(
         &mut self,
         request_id: String,
@@ -5102,16 +5225,11 @@ impl Page {
     ) {
         let max_entries = response_body_entry_limit();
         let max_bytes = response_body_byte_limit();
-        if max_entries == 0 || max_bytes == 0 || source_len > max_bytes {
+        let max_total = response_body_total_limit();
+        if max_entries == 0 || max_bytes == 0 || max_total == 0 || source_len > max_bytes {
             return;
         }
-        self.response_bodies.insert(request_id.clone(), make_stored());
-        self.response_body_order.push_back(request_id);
-        while self.response_body_order.len() > max_entries {
-            if let Some(oldest) = self.response_body_order.pop_front() {
-                self.response_bodies.remove(&oldest);
-            }
-        }
+        self.adopt_response_body(request_id, make_stored());
     }
 
     pub fn get_response_body(&self, request_id: &str) -> Option<StoredResponseBody> {
@@ -5134,6 +5252,9 @@ impl Page {
     /// Returns None for unknown, evicted, or oversized bodies.
     pub fn take_response_body_raw(&mut self, request_id: &str) -> Option<Vec<u8>> {
         if let Some(body) = self.response_bodies.remove(request_id) {
+            self.response_body_bytes = self
+                .response_body_bytes
+                .saturating_sub(body.retained_len());
             self.response_body_order.retain(|id| id != request_id);
             return body.into_bytes();
         }
@@ -5152,14 +5273,14 @@ impl Page {
             return;
         }
         if let Some(body) = self.response_bodies.get(from_id).cloned() {
-            self.response_bodies.insert(to_id.to_string(), body);
-            self.response_body_order.push_back(to_id.to_string());
+            self.adopt_response_body(to_id.to_string(), body);
         }
     }
 
     pub fn clear_response_bodies(&mut self) {
         self.response_bodies.clear();
         self.response_body_order.clear();
+        self.response_body_bytes = 0;
         if let Some(js) = &self.js {
             js.clear_network_response_bodies();
         }
@@ -5179,15 +5300,8 @@ impl Page {
         }
         // Completed module and JS requests must survive the realm's teardown.
         self.sync_js_network_events();
-        let max_entries = response_body_entry_limit();
         for (id, body) in self.js.as_ref().unwrap().take_cached_network_response_bodies() {
-            self.response_bodies.insert(id.clone(), body);
-            self.response_body_order.push_back(id);
-        }
-        while self.response_body_order.len() > max_entries {
-            if let Some(oldest) = self.response_body_order.pop_front() {
-                self.response_bodies.remove(&oldest);
-            }
+            self.adopt_response_body(id, body);
         }
         // Suspension rebuilds the renderer cache on resume (`take_dom`), so
         // results for the suspended realm would have nowhere to go.
@@ -7256,6 +7370,9 @@ mod tests {
             true,
         ));
         let mut page = super::Page::new("inline-imports".to_string(), context);
+        // This test covers the capture-time navigation warmup, so declare the
+        // same intent a screenshot/PDF caller does.
+        page.set_render_intent(true);
         page.set_viewport((100.0, 80.0));
         let observed_requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let callback_requests = observed_requests.clone();
@@ -11957,6 +12074,9 @@ mod tests {
             true,
         ));
         let mut page = super::Page::new("dynamic-render-warmup".to_string(), context);
+        // This test covers the post-script capture warmup, so opt in exactly as
+        // a screenshot/PDF caller does.
+        page.set_render_intent(true);
         let page_url = format!("http://{address}/page");
         page.navigate(&page_url).await.unwrap();
 
@@ -12700,4 +12820,14 @@ fn response_body_byte_limit() -> usize {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(2 * 1024 * 1024)
+}
+
+/// Resident budget for all retained bodies on one page. Entry and per-body
+/// limits alone allow 128 x 2 MiB (256 MiB); this bounds that worst case while
+/// keeping enough history for ordinary DevTools sessions.
+fn response_body_total_limit() -> usize {
+    std::env::var("OBSCURA_NETWORK_BODY_BUFFER_TOTAL_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(32 * 1024 * 1024)
 }

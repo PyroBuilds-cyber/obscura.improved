@@ -6,6 +6,32 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+/// Restore the allowlist after a test. The server snapshots it when its accept
+/// thread starts; without this, `cargo test` (one process, serial threads)
+/// leaks the wildcard into the next case even though nextest isolates them.
+struct AllowedOriginsGuard(Option<std::ffi::OsString>);
+
+impl AllowedOriginsGuard {
+    fn set(value: &str) -> Self {
+        let previous = std::env::var_os("OBSCURA_CDP_ALLOWED_ORIGINS");
+        // SAFETY: tests run with --test-threads=1 and the server has not started.
+        unsafe { std::env::set_var("OBSCURA_CDP_ALLOWED_ORIGINS", value) };
+        Self(previous)
+    }
+}
+
+impl Drop for AllowedOriginsGuard {
+    fn drop(&mut self) {
+        // SAFETY: every server started by the owning test has already stopped.
+        unsafe {
+            match &self.0 {
+                Some(value) => std::env::set_var("OBSCURA_CDP_ALLOWED_ORIGINS", value),
+                None => std::env::remove_var("OBSCURA_CDP_ALLOWED_ORIGINS"),
+            }
+        }
+    }
+}
+
 async fn pick_port() -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
@@ -150,11 +176,7 @@ fn cross_origin_handshake_is_refused_with_an_actionable_message() {
 
 #[test]
 fn allowed_origins_env_var_admits_wildcard_origins() {
-    // SAFETY: nextest runs every test in its own process, and each server
-    // reads the variable once, when its accept thread starts.
-    unsafe {
-        std::env::set_var("OBSCURA_CDP_ALLOWED_ORIGINS", "*");
-    }
+    let _allowlist = AllowedOriginsGuard::set("*");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -180,10 +202,7 @@ fn allowed_origins_env_var_admits_wildcard_origins() {
 
 #[test]
 fn allowed_origins_env_var_admits_only_listed_origins() {
-    // SAFETY: set before starting runtime or server threads; nextest isolates tests.
-    unsafe {
-        std::env::set_var("OBSCURA_CDP_ALLOWED_ORIGINS", "http://tunnel.example:4242");
-    }
+    let _allowlist = AllowedOriginsGuard::set("http://tunnel.example:4242");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

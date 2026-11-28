@@ -8550,11 +8550,44 @@ fn static_raster_cacheable(bytes: &[u8]) -> bool {
     }
 }
 
+/// Bilinear RGBA resize through fast_image_resize. The caller falls back to
+/// the `image` crate if the source or destination dimensions are unsupported.
+fn fast_resize_bilinear(
+    image: &image::RgbaImage,
+    width: u32,
+    height: u32,
+) -> Option<image::RgbaImage> {
+    use fast_image_resize::{
+        images::{Image, ImageRef},
+        FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+    };
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let source = ImageRef::new(
+        image.width(),
+        image.height(),
+        image.as_raw(),
+        PixelType::U8x4,
+    )
+    .ok()?;
+    let mut destination = Image::new(width, height, PixelType::U8x4);
+    let options = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
+        .use_alpha(false);
+    Resizer::new()
+        .resize(&source, &mut destination, Some(&options))
+        .ok()?;
+    image::RgbaImage::from_raw(width, height, destination.into_vec())
+}
+
 /// Decode raster image bytes (GIF/JPEG/PNG/WebP) to a premultiplied-alpha pixmap
 /// resized to `w`x`h`.
 fn raster_to_pixmap(bytes: &[u8], w: u32, h: u32) -> Option<Pixmap> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let resized = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+    let resized = fast_resize_bilinear(&img, w, h).unwrap_or_else(|| {
+        image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
+    });
     let mut raw = resized.into_raw();
     for pixel in raw.chunks_exact_mut(4) {
         let a = pixel[3] as u32;
@@ -12499,6 +12532,57 @@ mod tests {
     use crate::dom::layout_dom_with_web_fonts;
     use obscura_dom::tree::ShadowRootMode;
     use obscura_dom::tree_sink::parse_html;
+
+    #[test]
+    fn raster_resize_matches_legacy_triangle_pixels() {
+        use image::ImageEncoder as _;
+
+        let source = image::RgbaImage::from_fn(64, 48, |x, y| {
+            image::Rgba([
+                (x * 37) as u8,
+                (y * 71) as u8,
+                ((x ^ y) * 53) as u8,
+                ((x + y) * 29) as u8,
+            ])
+        });
+        let mut encoded = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut encoded)
+            .write_image(
+                source.as_raw(),
+                source.width(),
+                source.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+
+        for (width, height) in [(32, 24), (96, 72), (7, 5), (1, 1)] {
+            let actual = raster_to_pixmap(&encoded, width, height).expect("fast resize");
+            let resized = image::imageops::resize(
+                &source,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            );
+            let mut expected = resized.into_raw();
+            for pixel in expected.chunks_exact_mut(4) {
+                let alpha = pixel[3] as u32;
+                pixel[0] = ((pixel[0] as u32 * alpha) / 255) as u8;
+                pixel[1] = ((pixel[1] as u32 * alpha) / 255) as u8;
+                pixel[2] = ((pixel[2] as u32 * alpha) / 255) as u8;
+            }
+            let largest_error = actual
+                .data()
+                .iter()
+                .zip(expected)
+                .map(|(left, right)| left.abs_diff(right))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                largest_error <= 2,
+                "{width}x{height}: fast resize differs from legacy Triangle by {largest_error}"
+            );
+        }
+    }
 
     #[test]
     fn hit_testing_excludes_bottom_and_right_box_edges() {

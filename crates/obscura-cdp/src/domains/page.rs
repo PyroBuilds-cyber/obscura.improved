@@ -697,7 +697,10 @@ fn encode_screencast_frame(
             clip: None,
             from_surface: true,
             capture_beyond_viewport: false,
-            optimize_for_speed: false,
+            // Screencast frames are latency-sensitive and immediately replaced.
+            // Use the same fast PNG path as an explicit speed-optimized capture
+            // instead of the size-optimized default.
+            optimize_for_speed: true,
         },
     )
 }
@@ -3562,6 +3565,43 @@ mod tests {
             assert!(largest_rounding_error <= 2,
                 "{width}x{height} -> {output:?}: filter/channel mismatch {largest_rounding_error}");
         }
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn screencast_fast_png_encoding_preserves_rendered_pixels() {
+        let source = image::RgbaImage::from_fn(64, 48, |x, y| {
+            image::Rgba([
+                (x * 37) as u8,
+                (y * 71) as u8,
+                ((x ^ y) * 53) as u8,
+                ((x + y) * 29) as u8,
+            ])
+        });
+        let state = parse_screencast_state(&json!({"format": "png"}), 1)
+            .expect("screencast state");
+        let fast = encode_screencast_frame(&source, &state).expect("fast screencast PNG");
+        let legacy = encode_screenshot(
+            &source,
+            ScreenshotOptions {
+                format: ScreenshotFormat::Png,
+                quality: state.quality,
+                quality_supplied: true,
+                clip: None,
+                from_surface: true,
+                capture_beyond_viewport: false,
+                optimize_for_speed: false,
+            },
+        )
+        .expect("legacy screencast PNG");
+        let fast_pixels = image::load_from_memory(&fast)
+            .expect("decode fast PNG")
+            .into_rgba8();
+        let legacy_pixels = image::load_from_memory(&legacy)
+            .expect("decode legacy PNG")
+            .into_rgba8();
+        assert_eq!(fast_pixels.dimensions(), source.dimensions());
+        assert_eq!(fast_pixels, legacy_pixels, "screencast encoding changed pixels");
     }
 
     #[cfg(feature = "render")]

@@ -1621,9 +1621,11 @@ impl ObscuraJsRuntime {
     pub fn take_cached_network_response_bodies(&self) -> Vec<(String, CachedNetworkResponseBody)> {
         let mut state = self.state.borrow_mut();
         let order = std::mem::take(&mut state.network_response_body_order);
-        order.into_iter().filter_map(|id| {
+        let bodies: Vec<_> = order.into_iter().filter_map(|id| {
             state.network_response_bodies.remove(&id).map(|body| (id, body))
-        }).collect()
+        }).collect();
+        state.network_response_body_bytes = 0;
+        bodies
     }
 
     /// Transfer one response to a CDP stream instead of cloning it in the cache.
@@ -1631,6 +1633,9 @@ impl ObscuraJsRuntime {
         let mut state = self.state.borrow_mut();
         let body = state.network_response_bodies.remove(request_id)?;
         state.network_response_body_order.retain(|id| id != request_id);
+        state.network_response_body_bytes = state
+            .network_response_body_bytes
+            .saturating_sub(body.retained_len());
         body.into_bytes()
     }
 
@@ -1638,6 +1643,7 @@ impl ObscuraJsRuntime {
         let mut state = self.state.borrow_mut();
         state.network_response_bodies.clear();
         state.network_response_body_order.clear();
+        state.network_response_body_bytes = 0;
     }
 
     /// Wire up the interception channel without enabling interception.

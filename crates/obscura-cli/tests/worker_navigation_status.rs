@@ -96,6 +96,8 @@ fn serve(mut stream: TcpStream) {
         "/assets" => (200, "", "<title>Main document</title><script src='/server-error'></script><iframe src='/missing'></iframe><p>Main body</p>"),
         "/client-redirect" => (200, "", "<script>location.href = '/missing';</script>"),
         "/same-document" => (201, "", "<title>Same document</title><script>history.pushState({}, '', '/changed');</script>"),
+        "/cookie-set" => (200, "", "<title>Set</title><script>document.cookie = 'leak=1; path=/'; localStorage.setItem('leak', '1'); globalThis.leak = '1';</script>"),
+        "/cookie-check" => (200, "", "<title>Check</title>"),
         _ => (200, "", "<title>Success</title><p>Worker body</p>"),
     };
     let response = format!(
@@ -209,6 +211,43 @@ fn subresource_and_child_frame_statuses_do_not_replace_the_main_response() {
     let result = worker.navigate(&server.url("/assets"));
     assert_eq!(result["status"], 200, "{result}");
     assert_eq!(result["title"], "Main document");
+}
+
+#[test]
+fn reused_worker_keeps_origin_session_state_and_resets_page_globals() {
+    let server = Server::new();
+    let mut worker = Worker::new();
+    assert_eq!(worker.navigate(&server.url("/cookie-set"))["title"], "Set");
+    let first = worker.send(json!({
+        "cmd": "evaluate",
+        "expression": "JSON.stringify([document.cookie, localStorage.getItem('leak'), globalThis.leak])"
+    }));
+    assert_eq!(first["result"], json!("[\"leak=1\",\"1\",\"1\"]"), "{first}");
+
+    assert_eq!(worker.navigate(&server.url("/cookie-check"))["title"], "Check");
+    let second = worker.send(json!({
+        "cmd": "evaluate",
+        "expression": "JSON.stringify([document.cookie, localStorage.getItem('leak'), globalThis.leak])"
+    }));
+    // A crawl worker is one browser session: same-origin cookies and
+    // localStorage survive navigation, while the new document gets a fresh
+    // realm and no page globals from the previous URL.
+    assert_eq!(second["result"], json!("[\"leak=1\",\"1\",null]"), "{second}");
+}
+
+#[test]
+fn separate_workers_do_not_share_cookies() {
+    let server = Server::new();
+    let mut writer = Worker::new();
+    assert_eq!(writer.navigate(&server.url("/cookie-set"))["title"], "Set");
+
+    let mut reader = Worker::new();
+    assert_eq!(reader.navigate(&server.url("/cookie-check"))["title"], "Check");
+    let state = reader.send(json!({
+        "cmd": "evaluate",
+        "expression": "JSON.stringify([document.cookie, localStorage.getItem('leak'), globalThis.leak])"
+    }));
+    assert_eq!(state["result"], json!("[\"\",null,null]"), "{state}");
 }
 
 #[test]

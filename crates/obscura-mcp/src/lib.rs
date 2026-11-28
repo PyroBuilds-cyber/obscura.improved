@@ -3356,6 +3356,124 @@ mod tests {
         assert_eq!(invalid_pdf["isError"], true);
     }
 
+    // The navigation render-resource gate defaults to off for DOM/text
+    // callers. MCP capture tools must therefore opt in themselves: a page that
+    // navigated without warming its slow image still has to produce a complete
+    // screenshot and PDF at capture time, without enabling eager warmups for
+    // every text-only navigation.
+    #[cfg(feature = "render")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn render_tools_opt_into_capture_resources_under_the_separate_gates() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncReadExt;
+
+        const RED_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAY0lEQVR42u3QMREAAAgAoe9fWnN4MlCApuazBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAgPsBC0OI4dLW/6NFAAAAAElFTkSuQmCC";
+        std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+        std::env::remove_var("OBSCURA_RENDER_INTENT");
+        std::env::remove_var("OBSCURA_RENDER_RESOURCE_DEADLINE_MS");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let image_requests = Arc::new(AtomicUsize::new(0));
+        let served_images = image_requests.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let served_images = served_images.clone();
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 4096];
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]);
+                    let path = request
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_ascii_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (content_type, body) = match path {
+                        "/page.html" => (
+                            "text/html",
+                            b"<!doctype html><html style='margin:0;background:#fff'>\
+                              <body style='margin:0;background:#fff'>\
+                              <img src='/slow.png' style='display:block;width:64px;height:64px'>\
+                              </body></html>"
+                                .to_vec(),
+                        ),
+                        "/slow.png" => {
+                            served_images.fetch_add(1, Ordering::SeqCst);
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            (
+                                "image/png",
+                                BASE64.decode(RED_PNG_BASE64).expect("fixture PNG"),
+                            )
+                        }
+                        _ => ("text/plain", b"missing".to_vec()),
+                    };
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+
+        let mut state = BrowserState::new(None, None, false);
+        state
+            .page_mut()
+            .navigate(&format!("http://{address}/page.html"))
+            .await
+            .expect("gated page should navigate");
+        state.page_mut().set_viewport((64.0, 64.0));
+        assert_eq!(
+            image_requests.load(Ordering::SeqCst),
+            0,
+            "navigation alone must keep the render-resource gate off"
+        );
+
+        let screenshot = handle_tool_call(
+            json!(1),
+            &json!({ "name": "browser_screenshot", "arguments": {} }),
+            &mut state,
+        )
+        .await
+        .result
+        .expect("screenshot response");
+        assert_eq!(
+            image_requests.load(Ordering::SeqCst),
+            1,
+            "the capture tool must fetch the image it captured"
+        );
+        let png = BASE64
+            .decode(screenshot["content"][0]["data"].as_str().expect("PNG base64"))
+            .expect("valid PNG base64");
+        let image = image::load_from_memory(&png)
+            .expect("valid PNG")
+            .to_rgba8();
+        let pixel = image.get_pixel(8, 8).0;
+        assert!(
+            pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60,
+            "the slow image must be painted into the MCP screenshot, got {pixel:?}"
+        );
+
+        let pdf = handle_tool_call(
+            json!(2),
+            &json!({ "name": "browser_pdf", "arguments": { "print_background": true } }),
+            &mut state,
+        )
+        .await
+        .result
+        .expect("PDF response");
+        let bytes = BASE64
+            .decode(pdf["content"][0]["resource"]["blob"].as_str().expect("PDF base64"))
+            .expect("valid PDF base64");
+        assert!(bytes.starts_with(b"%PDF-"));
+        server.abort();
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn console_tool_returns_page_messages() {
         const PAGE: &str = "data:text/html,<button id=log>Log</button><script>\
