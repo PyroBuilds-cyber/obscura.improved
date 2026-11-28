@@ -10466,9 +10466,12 @@ globalThis.__obscura_update_media_preferences = () => {
   _prefersReducedMotion = !!_domParse("prefers_reduced_motion");
   globalThis.__obscura_recompute_media_queries();
 };
-globalThis.__obscura_set_touch_emulation = (enabled) => {
+globalThis.__obscura_set_touch_emulation = (enabled, maxTouchPoints) => {
   _touchEmulation = !!enabled;
-  navigator.maxTouchPoints = _touchEmulation ? 1 : 0;
+  const points = Number(maxTouchPoints);
+  navigator.maxTouchPoints = _touchEmulation
+    ? (Number.isFinite(points) && points >= 0 ? Math.floor(points) : 1)
+    : 0;
   globalThis.__obscura_recompute_media_queries();
 };
 globalThis.__obscura_recompute_media_queries = () => {

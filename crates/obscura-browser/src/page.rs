@@ -301,6 +301,7 @@ pub struct Page {
     reduced_motion: bool,
     dark_color_scheme: bool,
     touch_emulation: bool,
+    touch_max_points: u32,
     /// Output device pixels per CSS pixel for CDP surface capture. Layout and
     /// CSSOM stay in CSS pixels; Emulation.setDeviceMetricsOverride owns this
     /// independent raster scale.
@@ -1166,6 +1167,7 @@ impl Page {
             reduced_motion: false,
             dark_color_scheme: false,
             touch_emulation: false,
+            touch_max_points: 1,
             device_scale_factor: 1.0,
             default_background_color_override: None,
             encoding: "UTF-8".to_string(),
@@ -1871,10 +1873,11 @@ impl Page {
 
     /// Persist CDP touch emulation across navigations and mirror it into media
     /// queries, `navigator.maxTouchPoints` and child realms.
-    pub fn set_touch_emulation(&mut self, enabled: bool) {
+    pub fn set_touch_emulation(&mut self, enabled: bool, max_touch_points: u32) {
         self.touch_emulation = enabled;
+        self.touch_max_points = max_touch_points;
         if let Some(js) = &mut self.js {
-            js.set_touch_emulation(enabled);
+            js.set_touch_emulation(enabled, max_touch_points);
         }
     }
 
@@ -2230,7 +2233,7 @@ impl Page {
         rt.set_frame_preload_scripts(&self.preload_scripts);
         if incomplete { rt.run_incomplete_page_init(); } else { rt.run_page_init(); }
         rt.set_media_preferences(self.reduced_motion, self.dark_color_scheme);
-        rt.set_touch_emulation(self.touch_emulation);
+        rt.set_touch_emulation(self.touch_emulation, self.touch_max_points);
         let _ = rt.execute_script(
             "<device-metrics>",
             &format!("globalThis.devicePixelRatio={};", self.device_scale_factor),

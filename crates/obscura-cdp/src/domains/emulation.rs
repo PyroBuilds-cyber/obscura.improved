@@ -194,10 +194,18 @@ pub async fn handle(
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .ok_or("Emulation.setTouchEmulationEnabled requires boolean enabled")?;
+            let max_touch_points = match params.get("maxTouchPoints") {
+                Some(value) => value
+                    .as_u64()
+                    .filter(|value| *value <= u32::MAX as u64)
+                    .ok_or("Emulation.setTouchEmulationEnabled maxTouchPoints must be a non-negative integer")?
+                    as u32,
+                None => 1,
+            };
             let page = ctx
                 .get_session_page_mut(session_id)
                 .ok_or("No page for session")?;
-            page.set_touch_emulation(enabled);
+            page.set_touch_emulation(enabled, max_touch_points);
             Ok(json!({}))
         }
         _ => Ok(json!({})),
