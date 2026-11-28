@@ -1,0 +1,128 @@
+binary=C:\Users\Public\Documents\plans\projects\obscura\target\release\obscura.exe sha256=1ea0fc8037205e13e463e37bc3ebc970b2f7544503f770aa71dd9b479e182411
+corpus=12 urls; rounds=3; c=(1, 4)
+warm c1 lazy: wall=8.141s errors=0
+warm c1 eager: wall=8.733s errors=0
+warm c4 lazy: wall=5.237s errors=0
+warm c4 eager: wall=5.348s errors=0
+round 1 c1 lazy: wall=8.3805s cpu=5.8594s rss=183.6MB procs=2 errors=0
+round 1 c1 eager: wall=7.9492s cpu=5.9531s rss=183.0MB procs=2 errors=0
+round 2 c1 eager: wall=7.8384s cpu=5.5156s rss=184.5MB procs=2 errors=0
+round 2 c1 lazy: wall=4.6262s cpu=2.6094s rss=166.2MB procs=2 errors=0
+round 3 c1 lazy: wall=8.1725s cpu=5.6406s rss=185.4MB procs=2 errors=0
+round 3 c1 eager: wall=7.7586s cpu=5.6719s rss=184.4MB procs=2 errors=0
+round 1 c4 eager: wall=5.9296s cpu=6.6406s rss=381.5MB procs=5 errors=0
+round 1 c4 lazy: wall=5.0254s cpu=5.9375s rss=380.4MB procs=5 errors=0
+round 2 c4 lazy: wall=5.2862s cpu=6.3281s rss=377.4MB procs=5 errors=0
+round 2 c4 eager: wall=5.9276s cpu=6.6562s rss=383.6MB procs=5 errors=0
+round 3 c4 eager: wall=2.2736s cpu=3.2031s rss=367.0MB procs=5 errors=0
+round 3 c4 lazy: wall=5.1842s cpu=6.1562s rss=378.6MB procs=5 errors=0
+title/error parity: pairs=6 mismatches=0
+parity https://news.ycombinator.com/: same=True lazy=9716B eager=9716B
+parity https://en.wikipedia.org/wiki/Web_scraping: same=True lazy=59585B eager=59585B
+parity https://www.rust-lang.org/: same=True lazy=7248B eager=7248B
+parity https://docs.rs/serde/latest/serde/: same=True lazy=9621B eager=9621B
+parity https://nextjs.org/: same=False lazy=9542B eager=9030B
+parity https://react.dev/: same=True lazy=16264B eager=16264B
+parity https://nginx.org/en/docs/: same=True lazy=9369B eager=9369B
+parity https://httpbin.org/html: same=True lazy=3617B eager=3617B
+parity https://httpbin.org/xml: same=True lazy=139B eager=139B
+parity https://www.rfc-editor.org/rfc/rfc9110.txt: same=True lazy=502941B eager=502941B
+parity https://www.rfc-editor.org/rfc/rfc7231.txt: same=True lazy=234498B eager=234498B
+parity https://www.ietf.org/rfc/rfc791.txt: same=True lazy=94238B eager=94238B
+markdown parity: mismatches=1
+wrote C:\Users\Public\Documents\plans\projects\obscura\benchmarks.tracker\data\phase-1.3-real-static-ssr.json
+{
+  "summary": {
+    "eager-c1": {
+      "wall_s": 7.8384,
+      "cpu_s": 5.6719,
+      "peak_rss_mb": 184.4297,
+      "peak_processes": 2,
+      "reported_ms": 7810,
+      "wall_min_s": 7.7586,
+      "wall_max_s": 7.9492,
+      "runs": 3,
+      "task_errors": 0
+    },
+    "lazy-c1": {
+      "wall_s": 8.1725,
+      "cpu_s": 5.6406,
+      "peak_rss_mb": 183.6016,
+      "peak_processes": 2,
+      "reported_ms": 8152,
+      "wall_min_s": 4.6262,
+      "wall_max_s": 8.3805,
+      "runs": 3,
+      "task_errors": 0
+    },
+    "eager-c4": {
+      "wall_s": 5.9276,
+      "cpu_s": 6.6406,
+      "peak_rss_mb": 381.4844,
+      "peak_processes": 5,
+      "reported_ms": 5903,
+      "wall_min_s": 2.2736,
+      "wall_max_s": 5.9296,
+      "runs": 3,
+      "task_errors": 0
+    },
+    "lazy-c4": {
+      "wall_s": 5.1842,
+      "cpu_s": 6.1562,
+      "peak_rss_mb": 378.6094,
+      "peak_processes": 5,
+      "reported_ms": 5164,
+      "wall_min_s": 5.0254,
+      "wall_max_s": 5.2862,
+      "runs": 3,
+      "task_errors": 0
+    }
+  },
+  "deltas_pct": {
+    "c1": {
+      "wall_s": -4.26,
+      "cpu_s": 0.55,
+      "peak_rss_mb": 0.45
+    },
+    "c4": {
+      "wall_s": 12.54,
+      "cpu_s": 7.29,
+      "peak_rss_mb": 0.75
+    }
+  },
+  "per_class": {
+    "eager-c1-static": {
+      "samples": 18,
+      "median_ms": 168.0
+    },
+    "eager-c1-ssr": {
+      "samples": 18,
+      "median_ms": 435.0
+    },
+    "lazy-c1-static": {
+      "samples": 18,
+      "median_ms": 147.0
+    },
+    "lazy-c1-ssr": {
+      "samples": 18,
+      "median_ms": 603.0
+    },
+    "eager-c4-static": {
+      "samples": 18,
+      "median_ms": 182.0
+    },
+    "eager-c4-ssr": {
+      "samples": 18,
+      "median_ms": 612.0
+    },
+    "lazy-c4-static": {
+      "samples": 18,
+      "median_ms": 175.0
+    },
+    "lazy-c4-ssr": {
+      "samples": 18,
+      "median_ms": 486.5
+    }
+  }
+}
+PARITY FAILURES PRESENT

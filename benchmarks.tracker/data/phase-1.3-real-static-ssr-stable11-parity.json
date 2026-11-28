@@ -1,0 +1,213 @@
+{
+  "meta": {
+    "generated_at": "2026-11-28T00:56:48.141054+00:00",
+    "corpus": "benchmarks.tracker\\corpora\\real-static-ssr-stable11.json",
+    "urls": 11,
+    "method": "fetch --dump markdown; compare SHA-256; retry a mismatched pair once",
+    "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+    "binary_sha256": "1ea0fc8037205e13e463e37bc3ebc970b2f7544503f770aa71dd9b479e182411"
+  },
+  "rows": [
+    {
+      "url": "https://nginx.org/en/docs/",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 9369,
+          "sha256": "a8aa82cd63ccd2dced48fce807a09a2d3ef23194ec8ba0397dccfe7bc67b7a4e"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 9369,
+          "sha256": "a8aa82cd63ccd2dced48fce807a09a2d3ef23194ec8ba0397dccfe7bc67b7a4e"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://news.ycombinator.com/",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 9632,
+          "sha256": "8a9a4ab1d05f5f280d293a3805953a7baf4b0530a665d883dcc412d42ad7af08"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 9632,
+          "sha256": "8a9a4ab1d05f5f280d293a3805953a7baf4b0530a665d883dcc412d42ad7af08"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://httpbin.org/html",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 3617,
+          "sha256": "5cfacbf4e2507efa64224e499c88b25bc2859e47ec97ebd8efaa3b364e16e8e5"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 3617,
+          "sha256": "5cfacbf4e2507efa64224e499c88b25bc2859e47ec97ebd8efaa3b364e16e8e5"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://en.wikipedia.org/wiki/Web_scraping",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 59585,
+          "sha256": "8b47cb340018146649ffba1e357e9edc53b7dc0c17cdf05bababcfeaa047b6cc"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 59585,
+          "sha256": "8b47cb340018146649ffba1e357e9edc53b7dc0c17cdf05bababcfeaa047b6cc"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://httpbin.org/xml",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 139,
+          "sha256": "0f068b8399984a8ddee79f109f443730c9e662618c16c32afbcbe9308665f271"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 139,
+          "sha256": "0f068b8399984a8ddee79f109f443730c9e662618c16c32afbcbe9308665f271"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://www.rust-lang.org/",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 7248,
+          "sha256": "a9b0c32bee88752469a76add8483a981c519d3f8e076ce134d2347bb37a660b6"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 7248,
+          "sha256": "a9b0c32bee88752469a76add8483a981c519d3f8e076ce134d2347bb37a660b6"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 502941,
+          "sha256": "5222d42d251b888aca4b181b5de7ba09264efaca0807605e07b09d95329873ae"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 502941,
+          "sha256": "5222d42d251b888aca4b181b5de7ba09264efaca0807605e07b09d95329873ae"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://docs.rs/serde/latest/serde/",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 9621,
+          "sha256": "7568293b554327a71718ee15f4ff58af52f3e21d3563c0582eee67f41aa0e101"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 9621,
+          "sha256": "7568293b554327a71718ee15f4ff58af52f3e21d3563c0582eee67f41aa0e101"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 234498,
+          "sha256": "9e733621c9925183a84a2499ae564df0f1d2fe9607914619a9aeff64ffb105d1"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 234498,
+          "sha256": "9e733621c9925183a84a2499ae564df0f1d2fe9607914619a9aeff64ffb105d1"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://react.dev/",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 16264,
+          "sha256": "b066010cb2965e2b40f9fe9d63d6e1d893dbc5d0800c1ecd4f7f1637d47acc3f"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 16264,
+          "sha256": "b066010cb2965e2b40f9fe9d63d6e1d893dbc5d0800c1ecd4f7f1637d47acc3f"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    },
+    {
+      "url": "https://www.ietf.org/rfc/rfc791.txt",
+      "first": {
+        "lazy": {
+          "error": null,
+          "bytes": 94238,
+          "sha256": "a1c7c0abc3f12656065436c490976f3ee369a37796c9d4e076408546659a7694"
+        },
+        "eager": {
+          "error": null,
+          "bytes": 94238,
+          "sha256": "a1c7c0abc3f12656065436c490976f3ee369a37796c9d4e076408546659a7694"
+        }
+      },
+      "first_same": true,
+      "retry": null,
+      "same": true
+    }
+  ],
+  "ok": true,
+  "first_pass_mismatches": [],
+  "final_mismatches": []
+}

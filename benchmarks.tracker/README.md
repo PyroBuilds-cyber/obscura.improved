@@ -7,7 +7,7 @@
 
 **Project:** `projects/obscura`
 **Tracker started:** 2026-11-28
-**Commits covered:** `d569c60`, `5d29223`, `0b3d7ee`
+**Commits covered:** `d569c60`, `5d29223`, `0b3d7ee`, `4426638`; the real A/B is in the commit that adds `06-real-static-ssr-ab.md`.
 **Machine:** HP Victus 15, AMD Ryzen 5 8645HS (6 cores / 12 threads, Zen 4, 4.3 GHz boost,
 6 MiB L2, 16 MiB L3), 16 GB DDR5-5600, Windows 11 x86-64.
 **Build:** MSVC release, `cargo build --release -p obscura-cli --bins --features render`,
@@ -28,9 +28,7 @@ used the same build flags and the same machine.
 | 8 | [Capture gates and pixel parity](04-correctness-and-memory.md#capture-gates) | correctness | 4/4, 58/58, 212/212 | test runs |
 | 9 | [Meta-refresh gate](04-correctness-and-memory.md#meta-refresh-gate) | correctness | lazy/eager parity 2/2 | browser test |
 | 10 | [Exploratory early runs](05-exploratory-runs.md) | mixed | archived, not used for a phase claim | `data/exploratory-*.json` |
-
-A real static/SSR lazy-vs-eager run is added as `06-real-static-ssr-ab.md` after it is
-executed; it is not part of the initial tracker commit.
+| 11 | [Real static/SSR lazy-vs-eager A/B](06-real-static-ssr-ab.md) | wall / CPU / RSS / parity | wall neutral; CPU −12.2% c1, −4.6% c4; 11/11 content parity | `data/phase-1.3-real-static-ssr-stable11-7round.json` |
 
 ## What “benchmark” means here
 
@@ -56,7 +54,7 @@ such, not hidden.
 | `peak_job_commit_mb` | Windows Job Object `PeakJobMemoryUsed` | **Commit**, not resident set; it includes reserved/private committed memory |
 | `peak_rss_mb` | Sum of `WorkingSetSize` across the root process and descendants, sampled every 10 ms | Sampled peak, not every allocation; short runs can miss a transient peak |
 | `accepts` | Count of TCP `accept()` calls in the local fixture | Only meaningful for the connection-reuse sets |
-| `parity` | Per-URL title/result comparison, plus task count and zero task errors | Does not prove byte-identical rendering |
+| `parity` | Per-URL title/result comparison, plus task count and zero task errors; the real A/B also compares SHA-256 of `fetch --dump markdown` bytes | The Markdown pass is separate from the timed scrape and is not a render/pixel comparison |
 
 ## Provenance rules
 
@@ -80,5 +78,8 @@ such, not hidden.
   path specifically, not the full engine on arbitrary pages.
 - `peak_job_commit_mb` and `peak_rss_mb` are different metrics and must not be compared
   across sets.
+- The real static/SSR primary set has **11 unique URLs (6 static, 5 SSR)** and excludes
+  `nextjs.org` because its own 0.75-7.22 s range dominated the metric. The full 12-page
+  run is archived as a sensitivity set; no run was deleted.
 - Gains are not additive across phases: the render-intent, lazy-V8, body-bound and
   connection-pool sets use different corpora and different code states.

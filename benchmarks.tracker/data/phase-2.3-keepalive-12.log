@@ -1,0 +1,42 @@
+round 1 baseline: accepts=12 wall=0.325s reported=124ms
+round 1 current: accepts=1 wall=1.051s reported=599ms
+round 2 baseline: accepts=12 wall=0.137s reported=124ms
+round 2 current: accepts=1 wall=0.122s reported=109ms
+round 3 baseline: accepts=12 wall=0.135s reported=122ms
+round 3 current: accepts=1 wall=0.130s reported=116ms
+{
+  "baseline": [
+    {
+      "accepts": 12,
+      "wall_s": 0.325,
+      "reported_ms": 124
+    },
+    {
+      "accepts": 12,
+      "wall_s": 0.137,
+      "reported_ms": 124
+    },
+    {
+      "accepts": 12,
+      "wall_s": 0.135,
+      "reported_ms": 122
+    }
+  ],
+  "current": [
+    {
+      "accepts": 1,
+      "wall_s": 1.051,
+      "reported_ms": 599
+    },
+    {
+      "accepts": 1,
+      "wall_s": 0.122,
+      "reported_ms": 109
+    },
+    {
+      "accepts": 1,
+      "wall_s": 0.13,
+      "reported_ms": 116
+    }
+  ]
+}

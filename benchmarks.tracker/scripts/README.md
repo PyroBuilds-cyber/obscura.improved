@@ -1,8 +1,9 @@
 # Preserved drivers
 
-These are the exact scripts used for the recorded runs, copied from the workspace `.tmp`
-directory. They contain absolute workspace paths from the machine that ran them; adjust
-those paths if re-running elsewhere.
+These are the exact scripts used for the recorded runs. Most were copied from the
+workspace `.tmp` directory; `real_lazy_ab.py` and `real_lazy_parity.py` were authored in
+the tracker and run from there. They contain absolute workspace paths from the machine
+that ran them; adjust those paths if re-running elsewhere.
 
 | Script | Used for |
 |---|---|
@@ -16,6 +17,8 @@ those paths if re-running elsewhere.
 | `lazy_js_ab.py` | 24-page lazy-vs-eager wall A/B; c1/c4; 4 rounds |
 | `lazy_js_profile.py` | 96-page lazy-vs-eager process-tree profile; wall/CPU/peak RSS; c1/c4; 4 rounds |
 | `lazy_js_parity.py` | Fetch/scrape output parity for lazy vs eager on static, scripted, HTML, Markdown and eval fixtures |
+| `real_lazy_ab.py` | Real static/SSR A/B: 5/7 rounds at c1/c4; current default is the 12-page set, overridden by `REAL_AB_CORPUS`, `REAL_AB_OUT`, `REAL_AB_ROUNDS`; process-tree wall/CPU/RSS and embedded parity |
+| `real_lazy_parity.py` | Dedicated `fetch --dump markdown` SHA-256 parity for the real corpus, with one retry per mismatched pair |
 
 `bench_profile.ps1` samples the root working set every 100 ms and queries the Job Object
 after exit. `lazy_js_profile.py` samples the whole process tree every 10 ms for CPU and

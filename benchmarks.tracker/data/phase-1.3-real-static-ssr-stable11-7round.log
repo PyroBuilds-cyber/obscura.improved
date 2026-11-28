@@ -1,0 +1,229 @@
+binary=C:\Users\Public\Documents\plans\projects\obscura\target\release\obscura.exe sha256=1ea0fc8037205e13e463e37bc3ebc970b2f7544503f770aa71dd9b479e182411
+corpus=11 urls; rounds=7; c=(1, 4)
+warm c1 lazy: wall=3.452s errors=0
+warm c1 eager: wall=2.945s errors=0
+warm c4 lazy: wall=1.436s errors=0
+warm c4 eager: wall=1.251s errors=0
+round 1 c1 lazy: wall=3.3690s cpu=1.2344s rss=135.3MB procs=2 errors=0
+round 1 c1 eager: wall=2.9835s cpu=1.0625s rss=134.5MB procs=2 errors=0
+round 2 c1 eager: wall=2.9603s cpu=0.9844s rss=133.8MB procs=2 errors=0
+round 2 c1 lazy: wall=2.9058s cpu=1.1250s rss=134.1MB procs=2 errors=0
+round 3 c1 lazy: wall=2.9866s cpu=1.1094s rss=136.0MB procs=2 errors=0
+round 3 c1 eager: wall=3.3876s cpu=1.2812s rss=133.8MB procs=2 errors=0
+round 4 c1 eager: wall=3.0215s cpu=1.0625s rss=135.4MB procs=2 errors=0
+round 4 c1 lazy: wall=2.9733s cpu=0.8594s rss=135.2MB procs=2 errors=0
+round 5 c1 lazy: wall=3.1411s cpu=1.2188s rss=133.8MB procs=2 errors=0
+round 5 c1 eager: wall=3.2877s cpu=1.4062s rss=135.0MB procs=2 errors=0
+round 6 c1 eager: wall=3.1803s cpu=1.3750s rss=135.7MB procs=2 errors=0
+round 6 c1 lazy: wall=3.0132s cpu=1.1250s rss=134.4MB procs=2 errors=0
+round 7 c1 lazy: wall=3.3047s cpu=1.3906s rss=135.2MB procs=2 errors=0
+round 7 c1 eager: wall=3.1460s cpu=1.2812s rss=135.1MB procs=2 errors=0
+round 1 c4 eager: wall=1.2679s cpu=1.4219s rss=259.3MB procs=5 errors=0
+round 1 c4 lazy: wall=1.4219s cpu=1.4688s rss=259.4MB procs=5 errors=0
+round 2 c4 lazy: wall=1.3944s cpu=1.2812s rss=244.4MB procs=5 errors=0
+round 2 c4 eager: wall=1.3775s cpu=1.3906s rss=250.7MB procs=5 errors=0
+round 3 c4 eager: wall=1.4607s cpu=1.6875s rss=249.1MB procs=5 errors=0
+round 3 c4 lazy: wall=1.3113s cpu=1.3906s rss=256.4MB procs=5 errors=0
+round 4 c4 lazy: wall=1.3073s cpu=1.2031s rss=248.5MB procs=5 errors=0
+round 4 c4 eager: wall=1.1841s cpu=1.3125s rss=247.7MB procs=5 errors=0
+round 5 c4 eager: wall=1.1338s cpu=1.3594s rss=245.2MB procs=5 errors=0
+round 5 c4 lazy: wall=1.2190s cpu=1.1250s rss=252.0MB procs=5 errors=0
+round 6 c4 lazy: wall=1.1541s cpu=1.3438s rss=255.0MB procs=5 errors=0
+round 6 c4 eager: wall=1.2657s cpu=1.3438s rss=247.1MB procs=5 errors=0
+round 7 c4 eager: wall=1.2362s cpu=1.2969s rss=241.2MB procs=5 errors=0
+round 7 c4 lazy: wall=1.1546s cpu=1.2969s rss=258.0MB procs=5 errors=0
+title/error parity: pairs=14 mismatches=0
+parity https://nginx.org/en/docs/: same=True lazy=9369B eager=9369B
+parity https://news.ycombinator.com/: same=False lazy=296B eager=9632B
+parity https://httpbin.org/html: same=True lazy=3617B eager=3617B
+parity https://en.wikipedia.org/wiki/Web_scraping: same=True lazy=59585B eager=59585B
+parity https://httpbin.org/xml: same=True lazy=139B eager=139B
+parity https://www.rust-lang.org/: same=True lazy=7248B eager=7248B
+parity https://www.rfc-editor.org/rfc/rfc9110.txt: same=True lazy=502941B eager=502941B
+parity https://docs.rs/serde/latest/serde/: same=True lazy=9621B eager=9621B
+parity https://www.rfc-editor.org/rfc/rfc7231.txt: same=True lazy=234498B eager=234498B
+parity https://react.dev/: same=True lazy=16264B eager=16264B
+parity https://www.ietf.org/rfc/rfc791.txt: same=True lazy=94238B eager=94238B
+markdown parity: mismatches=1
+wrote benchmarks.tracker\data\phase-1.3-real-static-ssr-stable11-7round.json
+{
+  "summary": {
+    "eager-c1": {
+      "wall_s": 3.146,
+      "cpu_s": 1.2812,
+      "peak_rss_mb": 134.9727,
+      "peak_processes": 2,
+      "reported_ms": 3116,
+      "wall_min_s": 2.9603,
+      "wall_max_s": 3.3876,
+      "runs": 7,
+      "task_errors": 0
+    },
+    "lazy-c1": {
+      "wall_s": 3.0132,
+      "cpu_s": 1.125,
+      "peak_rss_mb": 135.1562,
+      "peak_processes": 2,
+      "reported_ms": 2989,
+      "wall_min_s": 2.9058,
+      "wall_max_s": 3.369,
+      "runs": 7,
+      "task_errors": 0
+    },
+    "eager-c4": {
+      "wall_s": 1.2657,
+      "cpu_s": 1.3594,
+      "peak_rss_mb": 247.668,
+      "peak_processes": 5,
+      "reported_ms": 1241,
+      "wall_min_s": 1.1338,
+      "wall_max_s": 1.4607,
+      "runs": 7,
+      "task_errors": 0
+    },
+    "lazy-c4": {
+      "wall_s": 1.3073,
+      "cpu_s": 1.2969,
+      "peak_rss_mb": 254.9688,
+      "peak_processes": 5,
+      "reported_ms": 1285,
+      "wall_min_s": 1.1541,
+      "wall_max_s": 1.4219,
+      "runs": 7,
+      "task_errors": 0
+    }
+  },
+  "deltas_pct": {
+    "c1": {
+      "wall_s": 4.22,
+      "cpu_s": 12.19,
+      "peak_rss_mb": -0.14
+    },
+    "c4": {
+      "wall_s": -3.29,
+      "cpu_s": 4.6,
+      "peak_rss_mb": -2.95
+    }
+  },
+  "paired_deltas": {
+    "c1": {
+      "rounds": 7,
+      "wall_s": {
+        "median_lazy_minus_eager": -0.0546,
+        "median_pct_of_eager": -1.84,
+        "values": [
+          0.3854,
+          -0.0546,
+          -0.401,
+          -0.0482,
+          -0.1466,
+          -0.1671,
+          0.1587
+        ]
+      },
+      "cpu_s": {
+        "median_lazy_minus_eager": -0.1719,
+        "median_pct_of_eager": -13.33,
+        "values": [
+          0.1719,
+          0.1406,
+          -0.1719,
+          -0.2031,
+          -0.1875,
+          -0.25,
+          0.1094
+        ]
+      },
+      "peak_rss_mb": {
+        "median_lazy_minus_eager": 0.043,
+        "median_pct_of_eager": 0.03,
+        "values": [
+          0.8867,
+          0.3125,
+          2.2383,
+          -0.2461,
+          -1.1328,
+          -1.2539,
+          0.043
+        ]
+      }
+    },
+    "c4": {
+      "rounds": 7,
+      "wall_s": {
+        "median_lazy_minus_eager": 0.0168,
+        "median_pct_of_eager": 1.22,
+        "values": [
+          0.154,
+          0.0168,
+          -0.1494,
+          0.1232,
+          0.0853,
+          -0.1115,
+          -0.0816
+        ]
+      },
+      "cpu_s": {
+        "median_lazy_minus_eager": -0.1094,
+        "median_pct_of_eager": -7.87,
+        "values": [
+          0.0469,
+          -0.1094,
+          -0.2969,
+          -0.1094,
+          -0.2344,
+          0.0,
+          0.0
+        ]
+      },
+      "peak_rss_mb": {
+        "median_lazy_minus_eager": 6.707,
+        "median_pct_of_eager": 2.73,
+        "values": [
+          0.1211,
+          -6.2852,
+          7.293,
+          0.8477,
+          6.707,
+          7.8281,
+          16.8125
+        ]
+      }
+    }
+  },
+  "per_class": {
+    "eager-c1-static": {
+      "samples": 42,
+      "median_ms": 177.5
+    },
+    "eager-c1-ssr": {
+      "samples": 35,
+      "median_ms": 267
+    },
+    "lazy-c1-static": {
+      "samples": 42,
+      "median_ms": 175.5
+    },
+    "lazy-c1-ssr": {
+      "samples": 35,
+      "median_ms": 236
+    },
+    "eager-c4-static": {
+      "samples": 42,
+      "median_ms": 189.0
+    },
+    "eager-c4-ssr": {
+      "samples": 35,
+      "median_ms": 264
+    },
+    "lazy-c4-static": {
+      "samples": 42,
+      "median_ms": 181.5
+    },
+    "lazy-c4-ssr": {
+      "samples": 35,
+      "median_ms": 263
+    }
+  }
+}
+PARITY FAILURES PRESENT

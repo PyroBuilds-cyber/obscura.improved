@@ -1,0 +1,11 @@
+https://nginx.org/en/docs/
+https://news.ycombinator.com/
+https://httpbin.org/html
+https://en.wikipedia.org/wiki/Web_scraping
+https://httpbin.org/xml
+https://www.rust-lang.org/
+https://www.rfc-editor.org/rfc/rfc9110.txt
+https://docs.rs/serde/latest/serde/
+https://www.rfc-editor.org/rfc/rfc7231.txt
+https://react.dev/
+https://www.ietf.org/rfc/rfc791.txt

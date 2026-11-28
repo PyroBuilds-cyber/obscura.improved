@@ -1,0 +1,110 @@
+[
+  {
+    "url": "https://news.ycombinator.com/",
+    "class": "ssr",
+    "bytes": 32822,
+    "scripts": 1,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": false
+  },
+  {
+    "url": "https://en.wikipedia.org/wiki/Web_scraping",
+    "class": "ssr",
+    "bytes": 248369,
+    "scripts": 5,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": false
+  },
+  {
+    "url": "https://www.rust-lang.org/",
+    "class": "ssr",
+    "bytes": 18595,
+    "scripts": 4,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": false
+  },
+  {
+    "url": "https://docs.rs/serde/latest/serde/",
+    "class": "ssr",
+    "bytes": 25651,
+    "scripts": 8,
+    "frames": 1,
+    "refresh": 0,
+    "lazy_eligible": false
+  },
+  {
+    "url": "https://nextjs.org/",
+    "class": "ssr",
+    "bytes": 266195,
+    "scripts": 90,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": false
+  },
+  {
+    "url": "https://react.dev/",
+    "class": "ssr",
+    "bytes": 252512,
+    "scripts": 15,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": false
+  },
+  {
+    "url": "https://nginx.org/en/docs/",
+    "class": "static",
+    "bytes": 14064,
+    "scripts": 0,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": true
+  },
+  {
+    "url": "https://httpbin.org/html",
+    "class": "static",
+    "bytes": 3741,
+    "scripts": 0,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": true
+  },
+  {
+    "url": "https://httpbin.org/xml",
+    "class": "static",
+    "bytes": 522,
+    "scripts": 0,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": true
+  },
+  {
+    "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+    "class": "static",
+    "bytes": 502941,
+    "scripts": 0,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": true
+  },
+  {
+    "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+    "class": "static",
+    "bytes": 235053,
+    "scripts": 0,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": true
+  },
+  {
+    "url": "https://www.ietf.org/rfc/rfc791.txt",
+    "class": "static",
+    "bytes": 94892,
+    "scripts": 0,
+    "frames": 0,
+    "refresh": 0,
+    "lazy_eligible": true
+  }
+]

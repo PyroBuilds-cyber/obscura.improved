@@ -1,0 +1,3045 @@
+{
+  "meta": {
+    "generated_at": "2026-11-28T00:56:05.507356+00:00",
+    "binary": "C:\\Users\\Public\\Documents\\plans\\projects\\obscura\\target\\release\\obscura.exe",
+    "binary_sha256": "1ea0fc8037205e13e463e37bc3ebc970b2f7544503f770aa71dd9b479e182411",
+    "corpus": "benchmarks.tracker\\corpora\\real-static-ssr-stable11.json",
+    "urls": 11,
+    "static_urls": 6,
+    "ssr_urls": 5,
+    "rounds": 7,
+    "concurrencies": [
+      1,
+      4
+    ],
+    "timeout_s": 45,
+    "warmups": "one lazy and one eager run per concurrency",
+    "sampling": "process tree every 10 ms; CPU=GetProcessTimes sum, RSS=WorkingSetSize sum",
+    "mode_env": "OBSCURA_LAZY_JS=1 vs 0; same binary and URLs",
+    "title_parity": "scrape title and error presence for every URL in every round",
+    "content_parity": "fetch --dump markdown SHA-256 once per URL and mode after timing"
+  },
+  "corpus": [
+    {
+      "url": "https://nginx.org/en/docs/",
+      "class": "static",
+      "bytes": 14064,
+      "scripts": 0,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": true
+    },
+    {
+      "url": "https://news.ycombinator.com/",
+      "class": "ssr",
+      "bytes": 32822,
+      "scripts": 1,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": false
+    },
+    {
+      "url": "https://httpbin.org/html",
+      "class": "static",
+      "bytes": 3741,
+      "scripts": 0,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": true
+    },
+    {
+      "url": "https://en.wikipedia.org/wiki/Web_scraping",
+      "class": "ssr",
+      "bytes": 248369,
+      "scripts": 5,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": false
+    },
+    {
+      "url": "https://httpbin.org/xml",
+      "class": "static",
+      "bytes": 522,
+      "scripts": 0,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": true
+    },
+    {
+      "url": "https://www.rust-lang.org/",
+      "class": "ssr",
+      "bytes": 18595,
+      "scripts": 4,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": false
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+      "class": "static",
+      "bytes": 502941,
+      "scripts": 0,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": true
+    },
+    {
+      "url": "https://docs.rs/serde/latest/serde/",
+      "class": "ssr",
+      "bytes": 25651,
+      "scripts": 8,
+      "frames": 1,
+      "refresh": 0,
+      "lazy_eligible": false
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+      "class": "static",
+      "bytes": 235053,
+      "scripts": 0,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": true
+    },
+    {
+      "url": "https://react.dev/",
+      "class": "ssr",
+      "bytes": 252512,
+      "scripts": 15,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": false
+    },
+    {
+      "url": "https://www.ietf.org/rfc/rfc791.txt",
+      "class": "static",
+      "bytes": 94892,
+      "scripts": 0,
+      "frames": 0,
+      "refresh": 0,
+      "lazy_eligible": true
+    }
+  ],
+  "runs": [
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 3.368968100003258,
+      "cpu_s": 1.234375,
+      "peak_rss_mb": 135.34375,
+      "peak_processes": 2,
+      "reported_ms": 3349,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 89,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 760,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 251,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 221,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 83,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 131,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 189,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 327,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 141,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 917,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 214,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 1,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 2.983546399998886,
+      "cpu_s": 1.0625,
+      "peak_rss_mb": 134.45703125,
+      "peak_processes": 2,
+      "reported_ms": 2962,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 125,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 759,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 253,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 230,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 92,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 101,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 188,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 237,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 138,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 614,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 200,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 1,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 2.960340099998575,
+      "cpu_s": 0.984375,
+      "peak_rss_mb": 133.81640625,
+      "peak_processes": 2,
+      "reported_ms": 2939,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 121,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 755,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 252,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 214,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 88,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 100,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 192,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 222,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 142,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 622,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 208,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 2,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 2.905773800004681,
+      "cpu_s": 1.125,
+      "peak_rss_mb": 134.12890625,
+      "peak_processes": 2,
+      "reported_ms": 2885,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 111,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 805,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 254,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 229,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 85,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 101,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 175,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 214,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 143,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 541,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 202,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 2,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 2.9865634000016144,
+      "cpu_s": 1.109375,
+      "peak_rss_mb": 136.0,
+      "peak_processes": 2,
+      "reported_ms": 2966,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 115,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 765,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 254,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 228,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 86,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 111,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 190,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 232,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 144,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 628,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 185,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 3,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 3.3875757999994676,
+      "cpu_s": 1.28125,
+      "peak_rss_mb": 133.76171875,
+      "peak_processes": 2,
+      "reported_ms": 3366,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 122,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 827,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 254,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 222,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 89,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 106,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 202,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 340,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 156,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 811,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 207,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 3,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 3.0214866000023903,
+      "cpu_s": 1.0625,
+      "peak_rss_mb": 135.40234375,
+      "peak_processes": 2,
+      "reported_ms": 3002,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 155,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 758,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 256,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 227,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 90,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 99,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 199,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 222,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 161,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 603,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 206,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 4,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 2.9733226999960607,
+      "cpu_s": 0.859375,
+      "peak_rss_mb": 135.15625,
+      "peak_processes": 2,
+      "reported_ms": 2951,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 112,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 761,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 255,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 226,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 86,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 99,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 186,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 232,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 150,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 614,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 206,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 4,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 3.141126100003021,
+      "cpu_s": 1.21875,
+      "peak_rss_mb": 133.83984375,
+      "peak_processes": 2,
+      "reported_ms": 3118,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 89,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 761,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 256,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 231,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 86,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 112,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 199,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 261,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 259,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 632,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 206,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 5,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 3.287701500004914,
+      "cpu_s": 1.40625,
+      "peak_rss_mb": 134.97265625,
+      "peak_processes": 2,
+      "reported_ms": 3265,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 161,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 764,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 253,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 256,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 89,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 110,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 193,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 283,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 167,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 741,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 223,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 5,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 3.1802608999933,
+      "cpu_s": 1.375,
+      "peak_rss_mb": 135.69921875,
+      "peak_processes": 2,
+      "reported_ms": 3155,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 123,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 764,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 271,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 242,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 98,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 115,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 228,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 287,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 153,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 649,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 200,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 6,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 3.0131655000004685,
+      "cpu_s": 1.125,
+      "peak_rss_mb": 134.4453125,
+      "peak_processes": 2,
+      "reported_ms": 2989,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 111,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 768,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 247,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 241,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 85,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 126,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 176,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 231,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 143,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 645,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 188,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 6,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 1,
+      "wall_s": 3.304692799996701,
+      "cpu_s": 1.390625,
+      "peak_rss_mb": 135.1875,
+      "peak_processes": 2,
+      "reported_ms": 3282,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 105,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 765,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 247,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 236,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 82,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 121,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 203,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 230,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 167,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 888,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 210,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 7,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 1,
+      "wall_s": 3.14603559999523,
+      "cpu_s": 1.28125,
+      "peak_rss_mb": 135.14453125,
+      "peak_processes": 2,
+      "reported_ms": 3116,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 123,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 762,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 248,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 254,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 90,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 115,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 190,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 267,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 147,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 686,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 210,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 7,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 1.2678903000050923,
+      "cpu_s": 1.421875,
+      "peak_rss_mb": 259.25390625,
+      "peak_processes": 5,
+      "reported_ms": 1247,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 119,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 778,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 265,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 259,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 253,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 114,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 186,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 265,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 176,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 727,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 178,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 1,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 1.4219145999959437,
+      "cpu_s": 1.46875,
+      "peak_rss_mb": 259.375,
+      "peak_processes": 5,
+      "reported_ms": 1398,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 108,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 776,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 256,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 247,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 248,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 112,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 208,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 278,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 161,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 855,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 176,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 1,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 1.3943790000048466,
+      "cpu_s": 1.28125,
+      "peak_rss_mb": 244.41796875,
+      "peak_processes": 5,
+      "reported_ms": 1370,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 82,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 774,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 258,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 260,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 247,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 392,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 178,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 266,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 139,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 722,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 205,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 2,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 1.3775478999959887,
+      "cpu_s": 1.390625,
+      "peak_rss_mb": 250.703125,
+      "peak_processes": 5,
+      "reported_ms": 1356,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 134,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 772,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 267,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 264,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 252,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 114,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 202,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 258,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 178,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 806,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 169,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 2,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 1.4607426000002306,
+      "cpu_s": 1.6875,
+      "peak_rss_mb": 249.109375,
+      "peak_processes": 5,
+      "reported_ms": 1440,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 157,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 785,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 263,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 249,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 258,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 146,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 184,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 270,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 175,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 918,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 186,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 3,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 1.3112948999987566,
+      "cpu_s": 1.390625,
+      "peak_rss_mb": 256.40234375,
+      "peak_processes": 5,
+      "reported_ms": 1285,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 89,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 776,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 256,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 246,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 265,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 121,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 178,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 253,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 172,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 777,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 189,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 3,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 1.3073042999967583,
+      "cpu_s": 1.203125,
+      "peak_rss_mb": 248.515625,
+      "peak_processes": 5,
+      "reported_ms": 1288,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 114,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 773,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 256,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 260,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 244,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 114,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 175,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 251,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 166,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 785,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 172,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 4,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 1.184099199999764,
+      "cpu_s": 1.3125,
+      "peak_rss_mb": 247.66796875,
+      "peak_processes": 5,
+      "reported_ms": 1158,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 123,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 784,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 260,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 254,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 251,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 115,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 207,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 234,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 165,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 626,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 183,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 4,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 1.133765200000198,
+      "cpu_s": 1.359375,
+      "peak_rss_mb": 245.25,
+      "peak_processes": 5,
+      "reported_ms": 1114,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 151,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 776,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 261,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 244,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 254,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 109,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 185,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 253,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 188,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 599,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 169,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 5,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 1.2190442999999505,
+      "cpu_s": 1.125,
+      "peak_rss_mb": 251.95703125,
+      "peak_processes": 5,
+      "reported_ms": 1197,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 84,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 771,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 254,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 255,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 246,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 115,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 214,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 254,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 187,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 659,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 208,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 5,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 1.1541176000027917,
+      "cpu_s": 1.34375,
+      "peak_rss_mb": 254.96875,
+      "peak_processes": 5,
+      "reported_ms": 1134,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 82,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 775,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 258,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 253,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 265,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 113,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 172,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 251,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 167,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 627,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 185,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 6,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 1.2656644000016968,
+      "cpu_s": 1.34375,
+      "peak_rss_mb": 247.140625,
+      "peak_processes": 5,
+      "reported_ms": 1241,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 120,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 770,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 266,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 240,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 249,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 106,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 249,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 258,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 188,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 655,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 199,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 6,
+      "attempt": 1
+    },
+    {
+      "lazy": false,
+      "concurrency": 4,
+      "wall_s": 1.2361596999980975,
+      "cpu_s": 1.296875,
+      "peak_rss_mb": 241.19921875,
+      "peak_processes": 5,
+      "reported_ms": 1216,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 130,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 776,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 261,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 242,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 270,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 108,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 190,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 265,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 258,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 700,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 200,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 7,
+      "attempt": 1
+    },
+    {
+      "lazy": true,
+      "concurrency": 4,
+      "wall_s": 1.1545516999976826,
+      "cpu_s": 1.296875,
+      "peak_rss_mb": 258.01171875,
+      "peak_processes": 5,
+      "reported_ms": 1135,
+      "results": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "title": "nginx documentation",
+          "eval": null,
+          "time_ms": 86,
+          "worker": 0
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "title": "Hacker News",
+          "eval": null,
+          "time_ms": 774,
+          "worker": 1
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "title": "",
+          "eval": null,
+          "time_ms": 256,
+          "worker": 2
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "title": "Web scraping - Wikipedia",
+          "eval": null,
+          "time_ms": 238,
+          "worker": 3
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "title": "Wake up to WonderWidgets!",
+          "eval": null,
+          "time_ms": 243,
+          "worker": 4
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "title": "Rust Programming Language",
+          "eval": null,
+          "time_ms": 123,
+          "worker": 5
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 177,
+          "worker": 6
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "title": "serde - Rust",
+          "eval": null,
+          "time_ms": 263,
+          "worker": 7
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 171,
+          "worker": 8
+        },
+        {
+          "url": "https://react.dev/",
+          "title": "React",
+          "eval": null,
+          "time_ms": 617,
+          "worker": 9
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "title": "",
+          "eval": null,
+          "time_ms": 166,
+          "worker": 10
+        }
+      ],
+      "errors": [],
+      "round": 7,
+      "attempt": 1
+    }
+  ],
+  "summary": {
+    "eager-c1": {
+      "wall_s": 3.146,
+      "cpu_s": 1.2812,
+      "peak_rss_mb": 134.9727,
+      "peak_processes": 2,
+      "reported_ms": 3116,
+      "wall_min_s": 2.9603,
+      "wall_max_s": 3.3876,
+      "runs": 7,
+      "task_errors": 0
+    },
+    "lazy-c1": {
+      "wall_s": 3.0132,
+      "cpu_s": 1.125,
+      "peak_rss_mb": 135.1562,
+      "peak_processes": 2,
+      "reported_ms": 2989,
+      "wall_min_s": 2.9058,
+      "wall_max_s": 3.369,
+      "runs": 7,
+      "task_errors": 0
+    },
+    "eager-c4": {
+      "wall_s": 1.2657,
+      "cpu_s": 1.3594,
+      "peak_rss_mb": 247.668,
+      "peak_processes": 5,
+      "reported_ms": 1241,
+      "wall_min_s": 1.1338,
+      "wall_max_s": 1.4607,
+      "runs": 7,
+      "task_errors": 0
+    },
+    "lazy-c4": {
+      "wall_s": 1.3073,
+      "cpu_s": 1.2969,
+      "peak_rss_mb": 254.9688,
+      "peak_processes": 5,
+      "reported_ms": 1285,
+      "wall_min_s": 1.1541,
+      "wall_max_s": 1.4219,
+      "runs": 7,
+      "task_errors": 0
+    }
+  },
+  "deltas_pct": {
+    "c1": {
+      "wall_s": 4.22,
+      "cpu_s": 12.19,
+      "peak_rss_mb": -0.14
+    },
+    "c4": {
+      "wall_s": -3.29,
+      "cpu_s": 4.6,
+      "peak_rss_mb": -2.95
+    }
+  },
+  "paired_deltas": {
+    "c1": {
+      "rounds": 7,
+      "wall_s": {
+        "median_lazy_minus_eager": -0.0546,
+        "median_pct_of_eager": -1.84,
+        "values": [
+          0.3854,
+          -0.0546,
+          -0.401,
+          -0.0482,
+          -0.1466,
+          -0.1671,
+          0.1587
+        ]
+      },
+      "cpu_s": {
+        "median_lazy_minus_eager": -0.1719,
+        "median_pct_of_eager": -13.33,
+        "values": [
+          0.1719,
+          0.1406,
+          -0.1719,
+          -0.2031,
+          -0.1875,
+          -0.25,
+          0.1094
+        ]
+      },
+      "peak_rss_mb": {
+        "median_lazy_minus_eager": 0.043,
+        "median_pct_of_eager": 0.03,
+        "values": [
+          0.8867,
+          0.3125,
+          2.2383,
+          -0.2461,
+          -1.1328,
+          -1.2539,
+          0.043
+        ]
+      }
+    },
+    "c4": {
+      "rounds": 7,
+      "wall_s": {
+        "median_lazy_minus_eager": 0.0168,
+        "median_pct_of_eager": 1.22,
+        "values": [
+          0.154,
+          0.0168,
+          -0.1494,
+          0.1232,
+          0.0853,
+          -0.1115,
+          -0.0816
+        ]
+      },
+      "cpu_s": {
+        "median_lazy_minus_eager": -0.1094,
+        "median_pct_of_eager": -7.87,
+        "values": [
+          0.0469,
+          -0.1094,
+          -0.2969,
+          -0.1094,
+          -0.2344,
+          0.0,
+          0.0
+        ]
+      },
+      "peak_rss_mb": {
+        "median_lazy_minus_eager": 6.707,
+        "median_pct_of_eager": 2.73,
+        "values": [
+          0.1211,
+          -6.2852,
+          7.293,
+          0.8477,
+          6.707,
+          7.8281,
+          16.8125
+        ]
+      }
+    }
+  },
+  "per_class": {
+    "eager-c1-static": {
+      "samples": 42,
+      "median_ms": 177.5
+    },
+    "eager-c1-ssr": {
+      "samples": 35,
+      "median_ms": 267
+    },
+    "lazy-c1-static": {
+      "samples": 42,
+      "median_ms": 175.5
+    },
+    "lazy-c1-ssr": {
+      "samples": 35,
+      "median_ms": 236
+    },
+    "eager-c4-static": {
+      "samples": 42,
+      "median_ms": 189.0
+    },
+    "eager-c4-ssr": {
+      "samples": 35,
+      "median_ms": 264
+    },
+    "lazy-c4-static": {
+      "samples": 42,
+      "median_ms": 181.5
+    },
+    "lazy-c4-ssr": {
+      "samples": 35,
+      "median_ms": 263
+    }
+  },
+  "parity": {
+    "title_error": {
+      "pairs": 14,
+      "mismatches": [],
+      "ok": true
+    },
+    "markdown": {
+      "rows": [
+        {
+          "url": "https://nginx.org/en/docs/",
+          "class": "static",
+          "lazy": {
+            "error": null,
+            "bytes": 9369,
+            "sha256": "a8aa82cd63ccd2dced48fce807a09a2d3ef23194ec8ba0397dccfe7bc67b7a4e"
+          },
+          "eager": {
+            "error": null,
+            "bytes": 9369,
+            "sha256": "a8aa82cd63ccd2dced48fce807a09a2d3ef23194ec8ba0397dccfe7bc67b7a4e"
+          },
+          "same": true
+        },
+        {
+          "url": "https://news.ycombinator.com/",
+          "class": "ssr",
+          "eager": {
+            "error": null,
+            "bytes": 9632,
+            "sha256": "8a9a4ab1d05f5f280d293a3805953a7baf4b0530a665d883dcc412d42ad7af08"
+          },
+          "lazy": {
+            "error": null,
+            "bytes": 296,
+            "sha256": "e16ee482862bc52c52a1707dc5968ec3f4e6d49718723630d02a298f007b80fb"
+          },
+          "same": false
+        },
+        {
+          "url": "https://httpbin.org/html",
+          "class": "static",
+          "lazy": {
+            "error": null,
+            "bytes": 3617,
+            "sha256": "5cfacbf4e2507efa64224e499c88b25bc2859e47ec97ebd8efaa3b364e16e8e5"
+          },
+          "eager": {
+            "error": null,
+            "bytes": 3617,
+            "sha256": "5cfacbf4e2507efa64224e499c88b25bc2859e47ec97ebd8efaa3b364e16e8e5"
+          },
+          "same": true
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Web_scraping",
+          "class": "ssr",
+          "eager": {
+            "error": null,
+            "bytes": 59585,
+            "sha256": "8b47cb340018146649ffba1e357e9edc53b7dc0c17cdf05bababcfeaa047b6cc"
+          },
+          "lazy": {
+            "error": null,
+            "bytes": 59585,
+            "sha256": "8b47cb340018146649ffba1e357e9edc53b7dc0c17cdf05bababcfeaa047b6cc"
+          },
+          "same": true
+        },
+        {
+          "url": "https://httpbin.org/xml",
+          "class": "static",
+          "lazy": {
+            "error": null,
+            "bytes": 139,
+            "sha256": "0f068b8399984a8ddee79f109f443730c9e662618c16c32afbcbe9308665f271"
+          },
+          "eager": {
+            "error": null,
+            "bytes": 139,
+            "sha256": "0f068b8399984a8ddee79f109f443730c9e662618c16c32afbcbe9308665f271"
+          },
+          "same": true
+        },
+        {
+          "url": "https://www.rust-lang.org/",
+          "class": "ssr",
+          "eager": {
+            "error": null,
+            "bytes": 7248,
+            "sha256": "a9b0c32bee88752469a76add8483a981c519d3f8e076ce134d2347bb37a660b6"
+          },
+          "lazy": {
+            "error": null,
+            "bytes": 7248,
+            "sha256": "a9b0c32bee88752469a76add8483a981c519d3f8e076ce134d2347bb37a660b6"
+          },
+          "same": true
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+          "class": "static",
+          "lazy": {
+            "error": null,
+            "bytes": 502941,
+            "sha256": "5222d42d251b888aca4b181b5de7ba09264efaca0807605e07b09d95329873ae"
+          },
+          "eager": {
+            "error": null,
+            "bytes": 502941,
+            "sha256": "5222d42d251b888aca4b181b5de7ba09264efaca0807605e07b09d95329873ae"
+          },
+          "same": true
+        },
+        {
+          "url": "https://docs.rs/serde/latest/serde/",
+          "class": "ssr",
+          "eager": {
+            "error": null,
+            "bytes": 9621,
+            "sha256": "7568293b554327a71718ee15f4ff58af52f3e21d3563c0582eee67f41aa0e101"
+          },
+          "lazy": {
+            "error": null,
+            "bytes": 9621,
+            "sha256": "7568293b554327a71718ee15f4ff58af52f3e21d3563c0582eee67f41aa0e101"
+          },
+          "same": true
+        },
+        {
+          "url": "https://www.rfc-editor.org/rfc/rfc7231.txt",
+          "class": "static",
+          "lazy": {
+            "error": null,
+            "bytes": 234498,
+            "sha256": "9e733621c9925183a84a2499ae564df0f1d2fe9607914619a9aeff64ffb105d1"
+          },
+          "eager": {
+            "error": null,
+            "bytes": 234498,
+            "sha256": "9e733621c9925183a84a2499ae564df0f1d2fe9607914619a9aeff64ffb105d1"
+          },
+          "same": true
+        },
+        {
+          "url": "https://react.dev/",
+          "class": "ssr",
+          "eager": {
+            "error": null,
+            "bytes": 16264,
+            "sha256": "b066010cb2965e2b40f9fe9d63d6e1d893dbc5d0800c1ecd4f7f1637d47acc3f"
+          },
+          "lazy": {
+            "error": null,
+            "bytes": 16264,
+            "sha256": "b066010cb2965e2b40f9fe9d63d6e1d893dbc5d0800c1ecd4f7f1637d47acc3f"
+          },
+          "same": true
+        },
+        {
+          "url": "https://www.ietf.org/rfc/rfc791.txt",
+          "class": "static",
+          "lazy": {
+            "error": null,
+            "bytes": 94238,
+            "sha256": "a1c7c0abc3f12656065436c490976f3ee369a37796c9d4e076408546659a7694"
+          },
+          "eager": {
+            "error": null,
+            "bytes": 94238,
+            "sha256": "a1c7c0abc3f12656065436c490976f3ee369a37796c9d4e076408546659a7694"
+          },
+          "same": true
+        }
+      ],
+      "ok": false,
+      "mismatches": [
+        {
+          "url": "https://news.ycombinator.com/",
+          "class": "ssr",
+          "eager": {
+            "error": null,
+            "bytes": 9632,
+            "sha256": "8a9a4ab1d05f5f280d293a3805953a7baf4b0530a665d883dcc412d42ad7af08"
+          },
+          "lazy": {
+            "error": null,
+            "bytes": 296,
+            "sha256": "e16ee482862bc52c52a1707dc5968ec3f4e6d49718723630d02a298f007b80fb"
+          },
+          "same": false
+        }
+      ]
+    }
+  }
+}

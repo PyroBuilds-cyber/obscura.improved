@@ -1,0 +1,13 @@
+https://nginx.org/en/docs/: first_same=True final_same=True lazy=9369B eager=9369B
+https://news.ycombinator.com/: first_same=True final_same=True lazy=9632B eager=9632B
+https://httpbin.org/html: first_same=True final_same=True lazy=3617B eager=3617B
+https://en.wikipedia.org/wiki/Web_scraping: first_same=True final_same=True lazy=59585B eager=59585B
+https://httpbin.org/xml: first_same=True final_same=True lazy=139B eager=139B
+https://www.rust-lang.org/: first_same=True final_same=True lazy=7248B eager=7248B
+https://www.rfc-editor.org/rfc/rfc9110.txt: first_same=True final_same=True lazy=502941B eager=502941B
+https://docs.rs/serde/latest/serde/: first_same=True final_same=True lazy=9621B eager=9621B
+https://www.rfc-editor.org/rfc/rfc7231.txt: first_same=True final_same=True lazy=234498B eager=234498B
+https://react.dev/: first_same=True final_same=True lazy=16264B eager=16264B
+https://www.ietf.org/rfc/rfc791.txt: first_same=True final_same=True lazy=94238B eager=94238B
+wrote C:\Users\Public\Documents\plans\projects\obscura\benchmarks.tracker\data\phase-1.3-real-static-ssr-stable11-parity.json; ok=True
+first-pass mismatches=[] final mismatches=[]
