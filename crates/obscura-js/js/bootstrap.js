@@ -15073,6 +15073,23 @@ function _optionIndexGetter() {
   return index;
 }
 Object.defineProperties(HTMLSelectElement.prototype, {
+  selectedOptions: {
+    get() {
+      if (!this || _nodeCacheGet(this._nid) !== this) return HTMLCollection._from([]);
+      const options = _selectOptions(this);
+      const selected = [];
+      for (let i = 0; i < options.length; i++) {
+        if (options[i].selected) selected.push(options[i]);
+      }
+      // A single select with no explicit selection implicitly selects its first
+      // option; a multiple select with no selection exposes an empty collection.
+      if (!selected.length && options.length && !this.hasAttribute('multiple')) {
+        selected.push(options[0]);
+      }
+      return HTMLCollection._from(selected);
+    },
+    configurable: true, enumerable: true,
+  },
   length: {
     get() {
       return this && _nodeCacheGet(this._nid) === this
@@ -15138,7 +15155,7 @@ Object.defineProperty(_optionIndexGetter, 'name', {value: 'get index', configura
 Object.defineProperty(HTMLOptionElement.prototype, 'index', {
   get: _optionIndexGetter, configurable: true, enumerable: true,
 });
-for (const name of ['length', 'item', 'namedItem', 'remove']) {
+for (const name of ['length', 'selectedOptions', 'item', 'namedItem', 'remove']) {
   const descriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, name);
   for (const method of [descriptor.get, descriptor.set, descriptor.value]) {
     if (method) _markNative(method);
