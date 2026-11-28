@@ -528,7 +528,27 @@ pub async fn handle(
 
             Ok(json!({}))
         }
-        "dispatchTouchEvent" => Ok(json!({})),
+        "dispatchTouchEvent" => {
+            let event_type = params.get("type").and_then(Value::as_str).unwrap_or("");
+            if !matches!(event_type, "touchStart" | "touchEnd" | "touchMove" | "touchCancel") {
+                return Err(format!("Unknown Input.dispatchTouchEvent type: {event_type}"));
+            }
+            let points = params
+                .get("touchPoints")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let points = serde_json::to_string(&points).unwrap_or_else(|_| "[]".to_string());
+            if let Some(page) = ctx.get_session_page_mut(session_id) {
+                let code = format!(
+                    "globalThis.__obscura_dispatch_touch({},{});",
+                    js_str(event_type),
+                    points
+                );
+                page.evaluate(&code);
+            }
+            Ok(json!({}))
+        }
         "setIgnoreInputEvents" => Ok(json!({})),
         _ => Err(format!("Unknown Input method: {}", method)),
     }

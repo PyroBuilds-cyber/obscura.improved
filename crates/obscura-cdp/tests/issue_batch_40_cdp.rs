@@ -128,5 +128,26 @@ async fn issue_batch_40_cdp_regressions() {
             "[matchMedia('(pointer:coarse)').matches,matchMedia('(hover:none)').matches,navigator.maxTouchPoints].join(',')",
             &session, json!({})).await;
         assert_eq!(fine["result"]["result"]["value"], "false,false,0", "{fine}");
+
+        let ready = evaluate(&mut ws, 13,
+            "document.body.innerHTML='<div id=t style=\"position:absolute;left:0;top:0;width:100px;height:100px\"></div>';window.__touchLog=[];['touchstart','touchmove','touchend'].forEach(function(t){document.getElementById('t').addEventListener(t,function(e){window.__touchLog.push([t,e.touches.length,e.changedTouches.length,e.changedTouches[0]&&e.changedTouches[0].clientX,e.changedTouches[0]&&e.changedTouches[0].clientY])})});'ok'",
+            &session, json!({})).await;
+        assert_eq!(ready["result"]["result"]["value"], "ok", "{ready}");
+        let start = call(&mut ws, 14, "Input.dispatchTouchEvent", json!({
+            "type":"touchStart","touchPoints":[{"x":10,"y":10,"id":1}]
+        }), Some(&session)).await;
+        assert!(start.get("error").is_none(), "{start}");
+        let started = evaluate(&mut ws, 15,
+            "JSON.stringify(window.__touchLog)", &session, json!({})).await;
+        assert_eq!(started["result"]["result"]["value"],
+            "[[\"touchstart\",1,1,10,10]]", "{started}");
+        let end = call(&mut ws, 16, "Input.dispatchTouchEvent", json!({
+            "type":"touchEnd","touchPoints":[{"x":10,"y":10,"id":1}]
+        }), Some(&session)).await;
+        assert!(end.get("error").is_none(), "{end}");
+        let ended = evaluate(&mut ws, 17,
+            "JSON.stringify(window.__touchLog)", &session, json!({})).await;
+        assert_eq!(ended["result"]["result"]["value"],
+            "[[\"touchstart\",1,1,10,10],[\"touchend\",0,1,10,10]]", "{ended}");
     }).await;
 }

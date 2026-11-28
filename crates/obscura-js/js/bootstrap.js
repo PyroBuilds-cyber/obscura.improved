@@ -12478,6 +12478,35 @@ __obscuraCore.setReportExceptionCallback(error => {
     _consoleFn("error", [error]);
   }
 });
+globalThis.Touch = class Touch {
+  constructor(o={}) {
+    this.identifier = o.identifier === undefined ? 0 : Number(o.identifier);
+    this.target = o.target || null;
+    this.clientX = o.clientX || 0; this.clientY = o.clientY || 0;
+    this.screenX = o.screenX || 0; this.screenY = o.screenY || 0;
+    this.pageX = o.pageX === undefined ? this.clientX : o.pageX;
+    this.pageY = o.pageY === undefined ? this.clientY : o.pageY;
+    this.radiusX = o.radiusX === undefined ? 1 : o.radiusX;
+    this.radiusY = o.radiusY === undefined ? 1 : o.radiusY;
+    this.rotationAngle = o.rotationAngle || 0;
+    this.force = o.force === undefined ? 1 : o.force;
+    this.altitudeAngle = o.altitudeAngle || 0;
+    this.azimuthAngle = o.azimuthAngle || 0;
+    this.touchType = o.touchType || 'direct';
+  }
+};
+globalThis.TouchList = class TouchList {
+  constructor(items = []) {
+    this._items = Array.from(items);
+    this.length = this._items.length;
+    for (let i = 0; i < this._items.length; i++) this[i] = this._items[i];
+  }
+  item(index) { return this._items[index] || null; }
+  [Symbol.iterator]() { return this._items[Symbol.iterator](); }
+};
+_markNative(Touch);
+_markNative(TouchList);
+
 globalThis.PointerEvent = class extends MouseEvent {
   constructor(t,o={}) {
     super(t,o);
@@ -12502,6 +12531,49 @@ globalThis.UIEvent = class extends Event {
     this.view=view===undefined?null:view;
     this.detail=detail||0;
   }
+};
+globalThis.TouchEvent = class extends UIEvent {
+  constructor(t, o = {}) {
+    super(t, o);
+    this.touches = o.touches instanceof TouchList ? o.touches : new TouchList(o.touches || []);
+    this.targetTouches = o.targetTouches instanceof TouchList ? o.targetTouches : new TouchList(o.targetTouches || []);
+    this.changedTouches = o.changedTouches instanceof TouchList ? o.changedTouches : new TouchList(o.changedTouches || []);
+  }
+};
+_markNative(TouchEvent);
+globalThis.__obscura_dispatch_touch = function(type, raw) {
+  raw = Array.isArray(raw) ? raw : [];
+  const domType = ({touchStart:'touchstart',touchEnd:'touchend',touchMove:'touchmove',touchCancel:'touchcancel'})[type] || String(type).toLowerCase();
+  const active = globalThis.__obscura_touch_points || (globalThis.__obscura_touch_points = new Map());
+  const first = raw.length ? raw[0] : null;
+  const target = first
+    ? (document.elementFromPoint(Number(first.x) || 0, Number(first.y) || 0) || document.body)
+    : (globalThis.__obscura_touch_target || document.body);
+  if (target) globalThis.__obscura_touch_target = target;
+  const scrollX = globalThis.scrollX || 0, scrollY = globalThis.scrollY || 0;
+  const makeTouch = (p, index) => new Touch({
+    identifier: p.id === undefined ? index : p.id,
+    target: target,
+    clientX: Number(p.x) || 0, clientY: Number(p.y) || 0,
+    screenX: Number(p.x) || 0, screenY: Number(p.y) || 0,
+    pageX: (Number(p.x) || 0) + scrollX, pageY: (Number(p.y) || 0) + scrollY,
+    radiusX: p.radiusX === undefined ? 1 : p.radiusX,
+    radiusY: p.radiusY === undefined ? 1 : p.radiusY,
+    rotationAngle: p.rotationAngle || 0,
+    force: p.force === undefined ? 1 : p.force,
+  });
+  const changed = new TouchList(raw.map(makeTouch));
+  for (let i = 0; i < raw.length; i++) {
+    const id = raw[i].id === undefined ? i : raw[i].id;
+    if (type === 'touchStart' || type === 'touchMove') active.set(id, raw[i]);
+    else active.delete(id);
+  }
+  const touches = new TouchList(Array.from(active.values()).map((p, i) => makeTouch(p, i)));
+  const event = new TouchEvent(domType, {
+    bubbles: true, cancelable: domType !== 'touchcancel', composed: true, view: globalThis,
+    touches: touches, targetTouches: touches, changedTouches: changed,
+  });
+  return globalThis.__obscura_dispatchDomEvent(target, globalThis.__obscura_markTrusted(event));
 };
 // WheelEvent inherits all MouseEvent coordinates and modifier state. CDP
 // Input.dispatchMouseEvent supplies those fields and automation libraries use
