@@ -61,6 +61,10 @@ pub(crate) type InterruptRoutes = Arc<std::sync::Mutex<HashMap<String, String>>>
 pub struct CdpContext {
     pub pages: Vec<Page>,
     pub sessions: HashMap<String, String>, // session_id -> page_id
+    /// The session that first attached to each page. Page-initiated navigation
+    /// events belong to the driving client, not to a later observer session
+    /// attached to the same target (#1124).
+    pub primary_sessions: HashMap<String, String>,
     /// The target named by a `/devtools/page/{id}` WebSocket. Chrome makes that
     /// socket address one target, so commands sent without a sessionId apply to
     /// it (`get_session_page(None)`). None on browser-level connections.
@@ -198,6 +202,7 @@ impl CdpContext {
         CdpContext {
             pages: Vec::new(),
             sessions: HashMap::new(),
+            primary_sessions: HashMap::new(),
             default_target: None,
             page_socket_session: None,
             interrupt_routes: Default::default(),
@@ -376,12 +381,20 @@ impl CdpContext {
 
     pub(crate) fn attach_session(&mut self, session_id: String, page_id: String) {
         self.interrupt_routes.lock().unwrap().insert(session_id.clone(), page_id.clone());
+        self.primary_sessions
+            .entry(page_id.clone())
+            .or_insert_with(|| session_id.clone());
         self.sessions.insert(session_id, page_id);
     }
 
     pub(crate) fn detach_session(&mut self, session_id: &str) -> Option<String> {
         self.interrupt_routes.lock().unwrap().remove(session_id);
         let page_id = self.sessions.remove(session_id);
+        if let Some(page_id) = &page_id {
+            if self.primary_sessions.get(page_id).is_some_and(|primary| primary == session_id) {
+                self.primary_sessions.remove(page_id);
+            }
+        }
         self.fetch_intercept.remove_session(&Some(session_id.to_string()));
         if let Some(page_id) = &page_id {
             if let Some(page) = self.pages.iter_mut().find(|page| &page.id == page_id) {
@@ -393,6 +406,23 @@ impl CdpContext {
 
     pub fn get_page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().find(|p| p.id == id)
+    }
+
+    /// The session that owns page-initiated navigation events. Prefer the
+    /// first attachment, then fall back deterministically for embedders and
+    /// tests that insert sessions directly.
+    pub(crate) fn primary_session_for_page(&self, page_id: &str) -> Option<&str> {
+        self.primary_sessions
+            .get(page_id)
+            .filter(|session| self.sessions.get(*session).is_some_and(|owner| owner == page_id))
+            .map(String::as_str)
+            .or_else(|| {
+                self.sessions
+                    .iter()
+                    .filter(|(_, owner)| owner.as_str() == page_id)
+                    .min_by_key(|(session, _)| session.as_str())
+                    .map(|(session, _)| session.as_str())
+            })
     }
 
     pub fn get_page_mut(&mut self, id: &str) -> Option<&mut Page> {
@@ -430,6 +460,7 @@ impl CdpContext {
             .map(|(session_id, _)| session_id.clone())
             .collect();
         self.pages.retain(|p| p.id != id);
+        self.primary_sessions.remove(id);
         self.current_loader_ids.remove(id);
         self.lifecycle_timestamps.remove(id);
         self.nav_events_emitted.remove(id);
@@ -663,6 +694,23 @@ impl CdpContext {
 #[cfg(test)]
 mod context_ownership_tests {
     use super::*;
+
+    #[test]
+    fn first_attached_session_owns_page_navigation_events() {
+        let mut ctx = CdpContext::new();
+        let page_id = ctx.create_page();
+        ctx.attach_session("session-first".into(), page_id.clone());
+        ctx.attach_session("session-observer".into(), page_id.clone());
+        assert_eq!(
+            ctx.primary_session_for_page(&page_id),
+            Some("session-first")
+        );
+        ctx.detach_session("session-first");
+        assert_eq!(
+            ctx.primary_session_for_page(&page_id),
+            Some("session-observer")
+        );
+    }
 
     #[test]
     fn repeated_page_teardown_does_not_grow_context_maps() {

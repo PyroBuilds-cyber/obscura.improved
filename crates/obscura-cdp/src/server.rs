@@ -1940,10 +1940,8 @@ fn take_live_pending_navigation(
     // not just the first live page — scan until one yields a navigation (#872).
     for page in ctx.pages.iter().filter(|page| page.has_js()) {
         let Some(session_id) = ctx
-            .sessions
-            .iter()
-            .find(|(_, page_id)| *page_id == &page.id)
-            .map(|(session_id, _)| session_id.clone())
+            .primary_session_for_page(&page.id)
+            .map(str::to_string)
         else {
             continue;
         };
