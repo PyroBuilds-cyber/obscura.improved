@@ -136,7 +136,7 @@ Audited 2026-11-28 against this checkout (base `90d0f2d` plus audit changes). Th
 | [#1580](https://github.com/h4ckf0r0day/obscura/issues/1580) | A document still arriving at the navigation deadline is dropped; the page is left empty | OPEN | Not fixed or disproved in this audit; see issue. |
 | [#1581](https://github.com/h4ckf0r0day/obscura/issues/1581) | navigator.sendBeacon returns true but never sends the request | OPEN | Not fixed or disproved in this audit; see issue. |
 | [#1587](https://github.com/h4ckf0r0day/obscura/issues/1587) | paint: SERP left results column paints blank while DOM contains the results (baidu.com/s) | OPEN | Not fixed or disproved in this audit; see issue. |
-| [#1588](https://github.com/h4ckf0r0day/obscura/issues/1588) | CDP: support getProcessInfo, heap snapshots, network emulation, runScript and browser-session targets | OPEN | Not fixed or disproved in this audit; see issue. |
+| [#1588](https://github.com/h4ckf0r0day/obscura/issues/1588) | CDP: support getProcessInfo, heap snapshots, network emulation, runScript and browser-session targets | UNRECOGNISED | [feature request](unrecognised.issue/1588-cdp-support-getprocessinfo-heap-snapshots-network-emulation-runscri.md) |
 | [#1594](https://github.com/h4ckf0r0day/obscura/issues/1594) | Input.dispatchMouseEvent mouseMoved fires no pointer events | OPEN | Not fixed or disproved in this audit; see issue. |
 | [#1603](https://github.com/h4ckf0r0day/obscura/issues/1603) | Features: Slim MCP | UNRECOGNISED | [feature request](unrecognised.issue/1603-features-slim-mcp.md) |
 | [#1606](https://github.com/h4ckf0r0day/obscura/issues/1606) | Screenshot does not render fonts | OPEN | Not fixed or disproved in this audit; see issue. |
