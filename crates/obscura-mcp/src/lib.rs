@@ -1163,16 +1163,26 @@ async fn tool_press_key(args: &Value, state: &mut BrowserState) -> Result<String
         .ok_or("Missing key parameter")?;
     let selector = args.get("selector").and_then(Value::as_str);
 
+    // With no selector, press the key on the focused element like a real
+    // keyboard, not on the document (issue #1508).
     let target = match selector {
         Some(sel) => format!("document.querySelector({})", serde_json::to_string(sel).unwrap()),
-        None => "document".to_string(),
+        None => "(document.activeElement || document.body)".to_string(),
     };
 
+    // Synthetic KeyboardEvents do not run a browser default action, so Enter
+    // has to submit the owning form explicitly. The CDP input path already
+    // does this; without it, MCP agents fill a search box, press Enter, and
+    // nothing happens (issue #1508). A textarea keeps Enter as a newline.
     let js = format!(
         r#"(function(){{
             var t = {target};
             if (!t) return "error:element not found";
             t.dispatchEvent(new KeyboardEvent("keydown", {{key:{key},bubbles:true}}));
+            if ({key} === "Enter" && t.localName !== "textarea") {{
+                var form = t.form || (t.closest && t.closest("form"));
+                if (form) {{ try {{ if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit(); }} catch (e) {{}} }}
+            }}
             t.dispatchEvent(new KeyboardEvent("keyup", {{key:{key},bubbles:true}}));
             return "ok";
         }})()"#,
@@ -2637,6 +2647,58 @@ mod tests {
         state.page_mut().evaluate("globalThis.evaluations = 0");
         tool_evaluate(&json!({"expression": "globalThis.evaluations++; undefined", "timeoutMs": 30}), &mut state).await.unwrap();
         assert_eq!(state.page_mut().evaluate("globalThis.evaluations").as_f64(), Some(1.0));
+    }
+
+    // Issue #1508: a synthetic KeyboardEvent has no default action, so MCP
+    // Enter must submit the focused control's form explicitly, like the CDP
+    // input path does.
+    #[tokio::test(flavor = "current_thread")]
+    async fn press_key_enter_submits_the_focused_form() {
+        let mut state = BrowserState::new(None, None, false);
+        state.page_mut()
+            .navigate("data:text/html,<form id=f><input id=q></form>")
+            .await
+            .unwrap();
+        state.page_mut().evaluate(
+            "(function(){\
+                document.getElementById('f').addEventListener('submit', function(e){ e.preventDefault(); window.submitted = true; });\
+                document.getElementById('q').focus();\
+                return true;\
+            })()",
+        );
+        tool_press_key(&json!({"key": "Enter"}), &mut state)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.page_mut().evaluate("window.submitted === true"),
+            json!(true),
+            "Enter on a focused input must submit its form"
+        );
+    }
+
+    // Enter inside a textarea inserts a newline; it must not submit the form.
+    #[tokio::test(flavor = "current_thread")]
+    async fn press_key_enter_does_not_submit_from_a_textarea() {
+        let mut state = BrowserState::new(None, None, false);
+        state.page_mut()
+            .navigate("data:text/html,<form id=f><textarea id=t></textarea></form>")
+            .await
+            .unwrap();
+        state.page_mut().evaluate(
+            "(function(){\
+                document.getElementById('f').addEventListener('submit', function(e){ e.preventDefault(); window.submitted = true; });\
+                document.getElementById('t').focus();\
+                return true;\
+            })()",
+        );
+        tool_press_key(&json!({"key": "Enter"}), &mut state)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.page_mut().evaluate("window.submitted === true"),
+            json!(false),
+            "Enter in a textarea must not submit the form"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
