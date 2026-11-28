@@ -6638,6 +6638,19 @@ class Document extends Node {
       && (animation.playState !== 'finished' || animation.effect?._timing.fill === 'forwards' || animation.effect?._timing.fill === 'both'));
   }
   get documentElement() { return _documentPart(this, 'documentElement', 'document_element'); }
+  get dir() {
+    const root = this.documentElement;
+    const value = root && root.getAttribute ? root.getAttribute('dir') : null;
+    return value && /^(rtl|ltr)$/i.test(value.trim()) ? value.trim().toLowerCase() : '';
+  }
+  set dir(v) {
+    const root = this.documentElement;
+    if (!root) return;
+    const value = String(v).toLowerCase();
+    if (value === 'rtl' || value === 'ltr') root.setAttribute('dir', value);
+    else if (value === '') root.removeAttribute('dir');
+    else if (value === 'auto') root.setAttribute('dir', 'auto');
+  }
   get children() {
     const root = this.documentElement;
     return HTMLCollection._from(root ? [root] : []);
@@ -10453,6 +10466,17 @@ globalThis.getComputedStyle = (el, pseudo = '') => {
     // matches no property, so the getter returned ''.
     if (kebab === 'css-float') kebab = 'float';
     refreshRendered(kebab);
+    // The render snapshot does not serialize `direction`; derive it from the
+    // nearest dir attribute so document.dir and RTL pages agree (#1625).
+    if (kebab === 'direction') {
+      let node = el;
+      while (node && node.nodeType === 1) {
+        const dir = (node.getAttribute && node.getAttribute('dir') || '').toLowerCase();
+        if (dir === 'rtl' || dir === 'ltr') return dir;
+        node = node.parentElement;
+      }
+      return 'ltr';
+    }
     if (snapshot.rendered && Object.prototype.hasOwnProperty.call(snapshot.rendered, kebab))
       return snapshot.rendered[kebab];
     // Non-render builds and properties outside the renderer snapshot retain
