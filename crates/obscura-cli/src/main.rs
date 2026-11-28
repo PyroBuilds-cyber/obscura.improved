@@ -42,6 +42,12 @@ struct Args {
     #[arg(long, global = true)]
     obey_robots: bool,
 
+    /// Directory for a robots.txt cache shared by every process. Entries
+    /// persist in `{DIR}/robots-cache.json` and expire after 24 h.
+    /// Equivalent to `OBSCURA_ROBOTS_CACHE_DIR`. Only used with --obey-robots.
+    #[arg(long, global = true, value_name = "DIR")]
+    robots_cache_dir: Option<std::path::PathBuf>,
+
     /// Override the User-Agent sent with every request.
     /// Global: applies to fetch, serve, scrape, and mcp. A subcommand-level
     /// --user-agent still wins where one exists.
@@ -447,6 +453,15 @@ async fn run_cli() -> anyhow::Result<()> {
         // threaded at this point.
         unsafe {
             std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+        }
+    }
+
+    // RobotsCache reads this when a context is built, and serve/scrape workers
+    // inherit it, so one flag covers every process in the deployment (#1333).
+    if let Some(dir) = args.robots_cache_dir.as_ref() {
+        // SAFETY: same as above; no worker or isolate has started yet.
+        unsafe {
+            std::env::set_var("OBSCURA_ROBOTS_CACHE_DIR", dir);
         }
     }
 

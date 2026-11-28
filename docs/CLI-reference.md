@@ -5,6 +5,12 @@
 applies to `fetch` and `scrape`. Pass `--port` after `serve` or `mcp`; the
 top-level port selects CDP when no subcommand is given.
 
+`--robots-cache-dir <DIR>` makes robots.txt rules survive the process: entries
+live in `{DIR}/robots-cache.json`, separate processes merge into the same file,
+and an entry older than 24 hours is refetched. It is independent of
+`--storage-dir`, so workers can share robots rules without sharing cookies.
+The same directory can be passed as `OBSCURA_ROBOTS_CACHE_DIR`.
+
 `--storage-dir` is declared on `serve` and `fetch`. The top-level copy is read
 only by `mcp`, which exports it to `OBSCURA_STORAGE_DIR`. Pass it after the
 subcommand to use it with `serve` or `fetch`. Pass `--v8-flags` before the
@@ -16,6 +22,7 @@ subcommand.
     --proxy <URL>            HTTP or SOCKS5 proxy
     --stealth                Consistent browser fingerprint + tracker blocking
     --obey-robots            Respect robots.txt
+    --robots-cache-dir <DIR> Shared robots.txt cache (24 h TTL)
     --user-agent <UA>        Override the User-Agent
     --storage-dir <DIR>      Persistent cookies and localStorage
     --allow-private-network  Permit loopback / RFC1918 / link-local

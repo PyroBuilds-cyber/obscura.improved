@@ -129,6 +129,43 @@ fn obey_robots_reaches_scrape_worker_and_blocks_target_request() {
     assert_eq!(server.paths(), vec!["/robots.txt"]);
 }
 
+/// #1333: parallel fetch invocations used to hit each site's robots.txt once
+/// per process. A shared cache directory must collapse those to one request.
+#[test]
+fn robots_cache_dir_is_shared_by_separate_cli_invocations() {
+    let server = RobotsServer::spawn();
+    let dir = std::env::temp_dir().join(format!("obscura-robots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir_arg = dir.to_string_lossy().into_owned();
+    let url = server.url("/public/page");
+
+    for _ in 0..2 {
+        let output = obscura(&[
+            "--obey-robots",
+            "--robots-cache-dir",
+            &dir_arg,
+            "--allow-private-network",
+            "fetch",
+            "--quiet",
+            "--wait",
+            "0",
+            &url,
+        ]);
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    assert_eq!(
+        server.paths(),
+        vec!["/robots.txt", "/public/page", "/public/page"],
+        "the second process must reuse the first process's robots.txt"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn fetch_without_obey_robots_keeps_existing_navigation_behavior() {
     let server = RobotsServer::spawn();

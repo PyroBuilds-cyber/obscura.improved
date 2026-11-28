@@ -1,14 +1,23 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::RwLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Origins whose robots.txt rules are kept per context; past this the oldest is
 /// evicted and refetched if visited again.
 const MAX_ROBOTS_ENTRIES: usize = 4096;
 /// Bytes of a robots.txt body that are parsed (Google's documented limit).
 const MAX_ROBOTS_BODY_BYTES: usize = 500 * 1024;
+/// A shared entry older than this is a miss, so the body is refetched.
+const ROBOTS_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
+const ROBOTS_CACHE_FILE: &str = "robots-cache.json";
+const ROBOTS_CACHE_VERSION: u8 = 1;
 
 pub struct RobotsCache {
     cache: RwLock<RobotsEntries>,
+    /// Shared JSON file, when a cache directory was configured.
+    store: Option<PathBuf>,
+    ttl: Duration,
 }
 
 #[derive(Default)]
@@ -16,24 +25,57 @@ struct RobotsEntries {
     rules: HashMap<String, RobotsRules>,
     /// Origins in insertion order, oldest first, for eviction.
     order: VecDeque<String>,
+    /// The shared file is read once; later writes merge through `flush`.
+    loaded: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct RobotsRules {
     disallowed: Vec<String>,
     allowed: Vec<String>,
+    /// Unix seconds when this origin's robots.txt was fetched.
+    fetched_at: u64,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct RobotsCacheFile {
+    #[serde(default)]
+    version: u8,
+    #[serde(default)]
+    entries: HashMap<String, RobotsRules>,
 }
 
 impl RobotsCache {
+    /// A per-process cache, backed by `OBSCURA_ROBOTS_CACHE_DIR` when set so
+    /// serve/scrape workers and separate CLI invocations share one file.
     pub fn new() -> Self {
+        let store = std::env::var_os("OBSCURA_ROBOTS_CACHE_DIR")
+            .map(PathBuf::from)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join(ROBOTS_CACHE_FILE));
+        Self::with_store(store, Duration::from_secs(ROBOTS_CACHE_TTL_SECS))
+    }
+
+    /// Use `path` as the shared cache file.
+    pub fn with_cache_file(path: impl Into<PathBuf>) -> Self {
+        Self::with_store(
+            Some(path.into()),
+            Duration::from_secs(ROBOTS_CACHE_TTL_SECS),
+        )
+    }
+
+    fn with_store(store: Option<PathBuf>, ttl: Duration) -> Self {
         RobotsCache {
             cache: RwLock::new(RobotsEntries::default()),
+            store,
+            ttl,
         }
     }
 
     pub fn parse_and_store(&self, domain: &str, body: &str, our_agent: &str) {
         let rules = parse_robots_txt(truncate_body(body), our_agent);
         let mut cache = self.cache.write().unwrap();
+        self.ensure_loaded(&mut cache);
         if cache.rules.insert(domain.to_string(), rules).is_none() {
             cache.order.push_back(domain.to_string());
         }
@@ -43,6 +85,7 @@ impl RobotsCache {
             };
             cache.rules.remove(&oldest);
         }
+        self.flush(&mut cache);
     }
 
     #[cfg(test)]
@@ -51,12 +94,19 @@ impl RobotsCache {
     }
 
     pub fn contains(&self, origin: &str) -> bool {
-        self.cache.read().unwrap().rules.contains_key(origin)
+        // A stale entry is a miss, so the caller fetches robots.txt again.
+        let mut cache = self.cache.write().unwrap();
+        self.ensure_loaded(&mut cache);
+        cache
+            .rules
+            .get(origin)
+            .is_some_and(|rules| self.is_fresh(rules))
     }
 
     pub fn is_allowed(&self, domain: &str, path: &str) -> bool {
-        let cache = self.cache.read().unwrap();
-        let rules = match cache.rules.get(domain) {
+        let mut cache = self.cache.write().unwrap();
+        self.ensure_loaded(&mut cache);
+        let rules = match cache.rules.get(domain).filter(|rules| self.is_fresh(rules)) {
             Some(r) => r,
             None => return true,
         };
@@ -80,6 +130,88 @@ impl RobotsCache {
         }
         best.is_none_or(|(_, allow)| allow)
     }
+
+    fn is_fresh(&self, rules: &RobotsRules) -> bool {
+        now_secs().saturating_sub(rules.fetched_at) < self.ttl.as_secs()
+    }
+
+    fn ensure_loaded(&self, cache: &mut RobotsEntries) {
+        if cache.loaded {
+            return;
+        }
+        cache.loaded = true;
+        let Some(path) = self.store.as_deref() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(file) = serde_json::from_str::<RobotsCacheFile>(&text) else {
+            return;
+        };
+        for (origin, rules) in file.entries {
+            if !self.is_fresh(&rules) {
+                continue;
+            }
+            if cache.rules.insert(origin.clone(), rules).is_none() {
+                cache.order.push_back(origin);
+            }
+        }
+    }
+
+    /// Merge this process's entries into the shared file with an atomic
+    /// rename, keeping entries another process fetched in the meantime.
+    fn flush(&self, cache: &mut RobotsEntries) {
+        let Some(path) = self.store.as_deref() else {
+            return;
+        };
+        let mut file = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<RobotsCacheFile>(&text).ok())
+            .unwrap_or_default();
+        for (origin, rules) in file.entries {
+            if !self.is_fresh(&rules) || cache.rules.contains_key(&origin) {
+                continue;
+            }
+            if cache.rules.insert(origin.clone(), rules).is_none() {
+                cache.order.push_back(origin);
+            }
+        }
+        let mut entries: Vec<(String, RobotsRules)> = cache
+            .rules
+            .iter()
+            .filter(|(_, rules)| self.is_fresh(rules))
+            .map(|(origin, rules)| (origin.clone(), rules.clone()))
+            .collect();
+        // Newest first, so truncation drops the least recently fetched origins.
+        entries.sort_by(|a, b| {
+            b.1.fetched_at
+                .cmp(&a.1.fetched_at)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        entries.truncate(MAX_ROBOTS_ENTRIES);
+        file.version = ROBOTS_CACHE_VERSION;
+        file.entries = entries.into_iter().collect();
+        let Ok(json) = serde_json::to_string(&file) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        let temp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        if std::fs::write(&temp, json).is_ok() && std::fs::rename(&temp, path).is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 impl Default for RobotsCache {
@@ -181,7 +313,11 @@ fn parse_robots_txt(body: &str, our_agent: &str) -> RobotsRules {
         allowed.extend(group.allowed.iter().cloned());
     }
 
-    RobotsRules { disallowed, allowed }
+    RobotsRules {
+        disallowed,
+        allowed,
+        fetched_at: now_secs(),
+    }
 }
 
 fn path_matches(path: &str, pattern: &str) -> bool {
@@ -375,5 +511,80 @@ mod tests {
         cache.parse_and_store("big.test", &body, "Obscura");
         assert!(!cache.is_allowed("big.test", "/early"));
         assert!(cache.is_allowed("big.test", "/late"));
+    }
+
+    // #1333: a second process pointed at the same directory must reuse the
+    // first process's fetch instead of requesting robots.txt again.
+    #[test]
+    fn cache_file_is_shared_by_instances_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("robots-cache.json");
+        let first = RobotsCache::with_cache_file(&path);
+        first.parse_and_store(
+            "https://shared.test",
+            "User-agent: *\nDisallow: /private\n",
+            "Obscura",
+        );
+
+        let second = RobotsCache::with_cache_file(&path);
+        assert!(second.contains("https://shared.test"));
+        assert!(!second.is_allowed("https://shared.test", "/private/page"));
+        assert!(second.is_allowed("https://shared.test", "/public/page"));
+    }
+
+    // Two live processes flushing the same file must merge, not clobber each
+    // other's origin.
+    #[test]
+    fn concurrent_instances_merge_instead_of_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("robots-cache.json");
+        RobotsCache::with_cache_file(&path).parse_and_store("https://a.test", "", "Obscura");
+        RobotsCache::with_cache_file(&path).parse_and_store("https://b.test", "", "Obscura");
+
+        let reader = RobotsCache::with_cache_file(&path);
+        assert!(reader.contains("https://a.test"));
+        assert!(reader.contains("https://b.test"));
+    }
+
+    #[test]
+    fn entries_older_than_the_ttl_are_a_miss_until_refetched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("robots-cache.json");
+        let stale = RobotsCacheFile {
+            version: 1,
+            entries: HashMap::from([(
+                "https://stale.test".to_string(),
+                RobotsRules {
+                    disallowed: vec!["/".to_string()],
+                    allowed: Vec::new(),
+                    fetched_at: now_secs().saturating_sub(25 * 60 * 60),
+                },
+            )]),
+        };
+        std::fs::write(&path, serde_json::to_string(&stale).unwrap()).unwrap();
+
+        let cache = RobotsCache::with_cache_file(&path);
+        assert!(!cache.contains("https://stale.test"));
+        assert!(cache.is_allowed("https://stale.test", "/private"));
+
+        cache.parse_and_store(
+            "https://stale.test",
+            "User-agent: *\nDisallow: /private\n",
+            "Obscura",
+        );
+        assert!(cache.contains("https://stale.test"));
+        assert!(!cache.is_allowed("https://stale.test", "/private"));
+    }
+
+    #[test]
+    fn a_corrupt_cache_file_is_empty_and_gets_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("robots-cache.json");
+        std::fs::write(&path, "{not json").unwrap();
+
+        let cache = RobotsCache::with_cache_file(&path);
+        assert!(!cache.contains("https://a.test"));
+        cache.parse_and_store("https://a.test", "", "Obscura");
+        assert!(RobotsCache::with_cache_file(&path).contains("https://a.test"));
     }
 }
