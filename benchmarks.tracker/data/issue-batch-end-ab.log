@@ -1,0 +1,88 @@
+url=http://127.0.0.1:65304/issue-audit-dom.html pages=96
+probe baseline marker=True exit=0; current marker=True exit=0
+warm baseline errors=0 wall=0.9566s; current errors=0 wall=1.3726s
+round 1 current wall=0.9579s cpu=0.8750s rss=32.7MB errors=0
+round 1 pre-audit wall=1.0297s cpu=0.9844s rss=32.6MB errors=0
+round 2 pre-audit wall=0.9534s cpu=0.8750s rss=32.7MB errors=0
+round 2 current wall=0.9802s cpu=0.9062s rss=32.8MB errors=0
+round 3 current wall=1.0682s cpu=0.9375s rss=32.7MB errors=0
+round 3 pre-audit wall=1.2754s cpu=1.1562s rss=32.8MB errors=0
+round 4 pre-audit wall=0.9816s cpu=0.9375s rss=33.1MB errors=0
+round 4 current wall=0.9504s cpu=0.8438s rss=32.8MB errors=0
+round 5 current wall=0.9455s cpu=0.8281s rss=32.7MB errors=0
+round 5 pre-audit wall=0.9455s cpu=0.9375s rss=32.6MB errors=0
+round 6 pre-audit wall=0.9578s cpu=0.8750s rss=32.7MB errors=0
+round 6 current wall=0.9532s cpu=0.7969s rss=32.8MB errors=0
+round 7 current wall=0.9483s cpu=0.9062s rss=32.8MB errors=0
+round 7 pre-audit wall=0.9519s cpu=0.8750s rss=32.7MB errors=0
+wrote C:\Users\Public\Documents\plans\projects\obscura\benchmarks.tracker\data\issue-batch-end-ab.json
+{
+  "summary": {
+    "pre-audit": {
+      "wall_s": 0.957777,
+      "wall_min_s": 0.945488,
+      "wall_max_s": 1.275388,
+      "cpu_s": 0.9375,
+      "peak_rss_mb": 32.6641,
+      "runs": 7,
+      "result_count": 96,
+      "task_errors": 0
+    },
+    "current": {
+      "wall_s": 0.95317,
+      "wall_min_s": 0.945499,
+      "wall_max_s": 1.068171,
+      "cpu_s": 0.875,
+      "peak_rss_mb": 32.7617,
+      "runs": 7,
+      "result_count": 96,
+      "task_errors": 0
+    }
+  },
+  "deltas_pct": {
+    "wall_s": 0.481,
+    "cpu_s": 6.667,
+    "peak_rss_mb": -0.299
+  },
+  "paired_deltas": {
+    "wall_s": {
+      "median_current_minus_pre_audit": -0.004607,
+      "median_pct_of_pre_audit": -0.481,
+      "values": [
+        -0.071752,
+        0.026786,
+        -0.207217,
+        -0.031209,
+        1.1e-05,
+        -0.004607,
+        -0.003666
+      ]
+    },
+    "cpu_s": {
+      "median_current_minus_pre_audit": -0.09375,
+      "median_pct_of_pre_audit": -10.0,
+      "values": [
+        -0.109375,
+        0.03125,
+        -0.21875,
+        -0.09375,
+        -0.109375,
+        -0.078125,
+        0.03125
+      ]
+    },
+    "peak_rss_mb": {
+      "median_current_minus_pre_audit": 0.0507,
+      "median_pct_of_pre_audit": 0.155,
+      "values": [
+        0.0391,
+        0.0976,
+        -0.039,
+        -0.2812,
+        0.0937,
+        0.0507,
+        0.1407
+      ]
+    }
+  }
+}
