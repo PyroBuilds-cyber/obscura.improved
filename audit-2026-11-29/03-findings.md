@@ -51,6 +51,16 @@ containers and text now keeps positive height and width.
 full render suite is 774/774. The reporter's authenticated LinkedIn modal was
 not available, so this is the reported shape, not a live LinkedIn capture.
 
+### F-009: Input commands blocked behind JS-triggered navigation (#921) (fixed)
+
+`Input.dispatchKeyEvent` and `Input.dispatchMouseEvent` that scheduled a document
+navigation were acknowledged, but the matching keyUp or mouseReleased entered
+the interception loop and was deferred until the fetch completed. The loop now
+acknowledges input aimed at the navigating target immediately, without entering
+V8; input for another target still waits for the load. On a live 1.5 s document,
+keyUp fell from 1,511 ms to 2 ms and mouseReleased answered in 2 ms. Two focused
+regressions cover both paths.
+
 ## Open findings and limitations
 
 ### F-003: Stealth build unverified (blocker)
