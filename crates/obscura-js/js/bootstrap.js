@@ -5903,13 +5903,16 @@ class Element extends Node {
     });
     return this._dataset;
   }
+  // CSSOM View offset metrics are the element's border box, including for the
+  // root and body. Only clientWidth/clientHeight expose the viewport, and only
+  // on the root element. A render build therefore measures html/body through
+  // the layout cache; a non-render build falls through to the synthetic
+  // viewport rect from getBoundingClientRect().
   get offsetWidth() {
-    if (this._isViewportRoot()) return globalThis.innerWidth || 1280;
     const metrics = this._renderBoxMetrics();
     return metrics ? metrics.offsetWidth : this.getBoundingClientRect().width;
   }
   get offsetHeight() {
-    if (this._isViewportRoot()) return globalThis.innerHeight || 720;
     const metrics = this._renderBoxMetrics();
     return metrics ? metrics.offsetHeight : this.getBoundingClientRect().height;
   }

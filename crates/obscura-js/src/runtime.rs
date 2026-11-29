@@ -15043,9 +15043,14 @@ mod tests {
                 return {
                     root: [
                         document.documentElement.clientWidth,
-                        document.documentElement.clientHeight
+                        document.documentElement.clientHeight,
+                        document.documentElement.offsetWidth,
+                        document.documentElement.offsetHeight
                     ],
-                    body: [document.body.clientWidth, document.body.clientHeight],
+                    body: [
+                        document.body.clientWidth, document.body.clientHeight,
+                        document.body.offsetWidth, document.body.offsetHeight
+                    ],
                     tracker: [
                         tracker.clientWidth, tracker.clientHeight,
                         tracker.offsetWidth, tracker.offsetHeight
@@ -15059,8 +15064,8 @@ mod tests {
                 "#,
             )
             .unwrap();
-        assert_eq!(initial["root"], serde_json::json!([320, 200]));
-        assert_eq!(initial["body"], serde_json::json!([320, 967]));
+        assert_eq!(initial["root"], serde_json::json!([320, 200, 320, 967]));
+        assert_eq!(initial["body"], serde_json::json!([320, 967, 320, 967]));
         assert_eq!(initial["tracker"], serde_json::json!([320, 200, 320, 200]));
         assert_eq!(initial["box"][0], serde_json::json!(116));
         assert_eq!(initial["box"][1], serde_json::json!(62));
