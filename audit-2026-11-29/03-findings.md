@@ -94,6 +94,23 @@ commit (11 ms live against a 1.2 s blocking script) instead of after load.
 
 ## Open findings and limitations
 
+### F-012: CDP box models fabricated geometry on failure (medium)
+
+**Found by:** the `#807` follow-up comments and a source read of
+`DOM.getBoxModel`/`getContentQuads`.
+
+**Cause:** when node resolution or layout geometry failed, both handlers
+returned a fixed 100x20 quad at `(8,8)` instead of a protocol error. A client
+polling actionability could never see the element's real box change.
+
+**Fix:** `afb2b33` returns `Could not compute box model.`/`Could not compute
+content quads.`, and `getContentQuads` now maps every `getClientRects()` rect.
+A `display:none` node reports no quads, matching Chromium.
+
+**Tests:** `box_model_errors_and_content_quads_are_empty_without_a_layout_box`,
+`box_model_errors_on_a_missing_node`, and a live CDP probe against the release
+binary. Playwright fill/click passes on styled and unstyled forms.
+
 ### F-003: Stealth build unverified (blocker)
 
 #571, #977, #1355, #1399 and the stealth half of #1216 need a host with
@@ -117,9 +134,9 @@ parsing their own header.
 
 ### F-006: Issue ledger is stale (low)
 
-This ledger now records 86 fixed, 10 open, 7 blocked and 0 inconclusive. #737,
-#783, #921, #933, #993, #1038, #1050 and #1648 are closed; #1216 is partially
-closed. #1242 moved from INCONCLUSIVE to OPEN after a live GitHub
+This ledger now records 87 fixed, 9 open, 7 blocked and 0 inconclusive. #737,
+#783, #807, #921, #933, #993, #1038, #1050 and #1648 are closed; #1216 is
+partially closed. #1242 moved from INCONCLUSIVE to OPEN after a live GitHub
 capture. Refresh the counts and deferred table before using them for planning.
 
 ### F-007: No live/soak evidence for several issues (blocker)

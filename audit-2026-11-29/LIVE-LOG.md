@@ -43,6 +43,21 @@ Remote `refs/heads/main` matched `96a9c0b` after the last push.
 - Full JS suite: 975/975 (before the later CSP additions).
 - Existing `page_websocket_target` still passes.
 
+### #807
+
+- Playwright 1.64.1 `connectOverCDP` against the release `serve` binary.
+- Styled form (32px controls): fill 91 ms, selectOption 9 ms, click 51 ms,
+  locator fill 5 ms.
+- Unstyled form with background unhandled rejections, a repeating rejection
+  every 250 ms and an input inserted after 300 ms: fill 24 ms, selectOption
+  6 ms, textarea fill 6 ms, click 50 ms, late fill 4 ms. Values read back
+  correctly and the rejections were reported as page errors.
+- Live CDP on the same build: hidden `DOM.getBoxModel` returned
+  `Could not compute box model.`, hidden `DOM.getContentQuads` returned
+  `{"quads":[]}`, a 100x40 node reported `[100,40]`, and nodeId 999999 errored.
+- Fix commit `afb2b33`; earlier causes `ce9714f`, `40a3463`, `ad29745`.
+- Full gate 3,026/3,026, 5 skipped in 225.9 s.
+
 ### #933
 
 - Render suite: 777/777, 1 skipped.
