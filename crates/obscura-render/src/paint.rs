@@ -2238,10 +2238,10 @@ impl PreparedRender {
         out.insert(
             "vertical-align",
             match style.vertical_align {
+                Some(crate::VerticalAlign::Baseline) | None => "baseline",
                 Some(crate::VerticalAlign::Top) => "top",
                 Some(crate::VerticalAlign::Middle) => "middle",
                 Some(crate::VerticalAlign::Bottom) => "bottom",
-                None => "baseline",
             }
             .to_string(),
         );

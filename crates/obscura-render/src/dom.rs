@@ -10579,7 +10579,9 @@ fn build_any(
             Some(crate::VerticalAlign::Middle) => Some(taffy::AlignSelf::CENTER),
             Some(crate::VerticalAlign::Bottom) => Some(taffy::AlignSelf::FLEX_END),
             Some(crate::VerticalAlign::Top) => Some(taffy::AlignSelf::FLEX_START),
-            None => None,
+            // The initial value is `baseline`; atomic inline boxes share the
+            // line's baseline instead of sticking to its top edge.
+            Some(crate::VerticalAlign::Baseline) | None => Some(taffy::AlignSelf::BASELINE),
         }
     });
     let needs_outer = styles.get(&id).is_some_and(|style| {
@@ -17583,6 +17585,57 @@ mod tests {
                 .abs()
                 < 0.01,
             "middle-aligned atoms did not share a line center: {middle_short:?} {middle_tall:?}"
+        );
+    }
+
+    #[test]
+    fn inline_atomic_boxes_default_to_baseline_alignment() {
+        let tree = parse_html(
+            r#"<style>
+                html,body{margin:0}
+                .line{font:20px/40px sans-serif}
+                .atom{display:inline-flex;width:30px}
+                #short{height:10px}
+                #tall{height:30px}
+            </style>
+            <div class="line"><span id="short" class="atom"></span><span id="tall" class="atom"></span></div>"#,
+        );
+        let laid = layout_dom(&tree, (800.0, 200.0));
+        let rect = |name| laid.rects[&tree.get_element_by_id(name).unwrap()];
+        let short = rect("short");
+        let tall = rect("tall");
+        assert!(
+            (short.y + short.height - tall.y - tall.height).abs() < 0.01,
+            "default baseline alignment did not share a line bottom: {short:?} {tall:?}"
+        );
+        assert!(
+            short.y > tall.y,
+            "the shorter atom was not lifted to the common baseline: {short:?} {tall:?}"
+        );
+    }
+
+    #[test]
+    fn inline_images_default_to_baseline_alignment() {
+        let tree = parse_html(
+            r#"<style>
+                html,body{margin:0}
+                .line{font:20px/40px sans-serif}
+                #small{width:10px;height:10px}
+                #large{width:40px;height:40px}
+            </style>
+            <div class="line"><img id="small"><img id="large"></div>"#,
+        );
+        let laid = layout_dom(&tree, (800.0, 200.0));
+        let rect = |name| laid.rects[&tree.get_element_by_id(name).unwrap()];
+        let small = rect("small");
+        let large = rect("large");
+        assert!(
+            (small.y + small.height - large.y - large.height).abs() < 0.01,
+            "inline images did not share a baseline: {small:?} {large:?}"
+        );
+        assert!(
+            small.y > large.y,
+            "the shorter image was not lifted to the common baseline: {small:?} {large:?}"
         );
     }
 
