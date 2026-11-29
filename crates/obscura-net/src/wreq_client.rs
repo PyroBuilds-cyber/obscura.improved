@@ -20,7 +20,7 @@ use crate::client::{
     redirect_taints_origin, request_fetch_site, request_origin_header, request_referrer, response_too_large,
     same_site_context, serialized_request_origin, validate_cors_response, validate_request_mode,
     validate_url, CallbackRegistry, InFlightGuard, ObscuraNetError, RequestInfo, RequestMode,
-    BodyReadFailure, ResourceRequest, Response, SsrfGuardResolver,
+    BodyReadFailure, ResourceRequest, ResourceType, Response, SsrfGuardResolver,
 };
 #[cfg(feature = "stealth")]
 use crate::cookies::{CookieJar, SameSiteContext};
@@ -70,6 +70,72 @@ pub const STEALTH_NAVIGATOR_PLATFORM: &str = "Win32";
 pub const STEALTH_UA_PLATFORM: &str = "Windows";
 #[cfg(feature = "stealth")]
 pub const STEALTH_UA_PLATFORM_VERSION: &str = "15.0.0";
+
+#[cfg(feature = "stealth")]
+fn chrome_fetch_header_order(cross_origin: bool) -> wreq::header::OrigHeaderMap {
+    let mut order = wreq::header::OrigHeaderMap::new();
+    order.insert("sec-ch-ua-platform");
+    order.insert("user-agent");
+    order.insert("sec-ch-ua");
+    order.insert("sec-ch-ua-mobile");
+    order.insert("accept");
+    if cross_origin {
+        order.insert("origin");
+    }
+    order.insert("sec-fetch-site");
+    order.insert("sec-fetch-mode");
+    order.insert("sec-fetch-dest");
+    if !cross_origin {
+        order.insert("referer");
+    }
+    order.insert("accept-encoding");
+    order.insert("accept-language");
+    order.insert("priority");
+    order
+}
+
+/// Chrome serializes navigation and fetch headers in different orders (#1355).
+/// wreq's `orig_headers` applies this order at serialization time, after the
+/// emulation's defaults and the request's own headers have been merged.
+#[cfg(feature = "stealth")]
+fn chrome_header_order(
+    request: &ResourceRequest,
+    url: &Url,
+) -> Option<wreq::header::OrigHeaderMap> {
+    match request.mode {
+        RequestMode::Navigate => {
+            let mut order = wreq::header::OrigHeaderMap::new();
+            for name in [
+                "sec-ch-ua",
+                "sec-ch-ua-mobile",
+                "sec-ch-ua-platform",
+                "upgrade-insecure-requests",
+                "user-agent",
+                "accept",
+                "sec-fetch-site",
+                "sec-fetch-mode",
+                "sec-fetch-user",
+                "sec-fetch-dest",
+                "accept-encoding",
+                "accept-language",
+                "priority",
+            ] {
+                order.insert(name);
+            }
+            Some(order)
+        }
+        RequestMode::Cors
+            if matches!(request.resource_type, ResourceType::Xhr | ResourceType::Fetch) =>
+        {
+            let cross_origin = request
+                .initiator
+                .as_ref()
+                .is_some_and(|initiator| initiator.origin() != url.origin());
+            Some(chrome_fetch_header_order(cross_origin))
+        }
+        _ => None,
+    }
+}
 
 #[cfg(feature = "stealth")]
 fn tracker_blocking_enabled(value: Option<&str>) -> bool {
@@ -514,8 +580,27 @@ impl StealthHttpClient {
                 }
                 req = req.header(k.as_str(), v.as_str());
             }
+            // The wreq Chrome 145 emulation fixes sec-ch-ua at 145. When the
+            // caller overrides the User-Agent, derive the client hints from the
+            // override so the JavaScript and wire identities cannot disagree
+            // (#1399). Non-Chromium overrides leave the emulation untouched.
+            let ua_override = self.user_agent.as_deref().or_else(|| {
+                effective_headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+                    .map(|(_, v)| v.as_str())
+            });
+            if let Some(ua) = ua_override.filter(|ua| ua.contains("Chrome/")) {
+                let (sec_ch_ua, platform) = crate::client::chrome_client_hints(ua);
+                req = req
+                    .header("sec-ch-ua", sec_ch_ua)
+                    .header("sec-ch-ua-platform", platform);
+            }
             if let Some(origin) = request_origin_header(&request, &current_url, &request_origin, matches!(method, wreq::Method::GET | wreq::Method::HEAD)) {
                 req = req.header("origin", origin);
+            }
+            if let Some(order) = chrome_header_order(&request, &current_url) {
+                req = req.orig_headers(order);
             }
 
             let request_info = RequestInfo {
@@ -720,6 +805,13 @@ impl StealthHttpClient {
         for (k, v) in headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("user-agent")) {
             req = req.header(k.as_str(), v.as_str());
         }
+        // Scripted fetch/XHR use Chrome's fetch header order, which differs
+        // from navigation (#1355). `origin` is only present on cross-origin
+        // requests, so its absence selects the same-origin order.
+        let cross_origin = headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("origin"));
+        req = req.orig_headers(chrome_fetch_header_order(cross_origin));
         if !body.is_empty() {
             req = req.body(body.to_vec());
         }
@@ -753,6 +845,54 @@ impl StealthHttpClient {
         })
     }
 
+    /// Send a CORS preflight through the same transport, TLS identity and
+    /// proxy as navigation (#977). Preflights carry no cookies and none of the
+    /// page's extra headers: only the Fetch-specified Origin,
+    /// Access-Control-Request-Method and Access-Control-Request-Headers are
+    /// sent, so a CORS check cannot leak page credentials.
+    pub async fn send_cors_preflight(
+        &self,
+        url: &Url,
+        origin: &str,
+        method: &str,
+        request_headers: &[String],
+    ) -> Result<(u16, HashMap<String, String>), ObscuraNetError> {
+        validate_url(url, self.allow_private_network)?;
+        let mut req = self
+            .client
+            .request(wreq::Method::OPTIONS, url.as_str())
+            .header("origin", origin)
+            .header("user-agent", self.user_agent().await)
+            .header("access-control-request-method", method);
+        if !request_headers.is_empty() {
+            req = req.header(
+                "access-control-request-headers",
+                request_headers.join(","),
+            );
+        }
+
+        let in_flight = InFlightGuard::new(&self.in_flight);
+        let resp = req
+            .send()
+            .await
+            .map_err(|error| request_error(url, &error))?;
+        let status = resp.status().as_u16();
+        let headers: HashMap<String, String> = resp
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_lowercase(),
+                    value.to_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        // Drain the (tiny) preflight body so the connection can be reused.
+        let _ = read_wreq_body_limited(resp, url, 64 * 1024).await;
+        drop(in_flight);
+        Ok((status, headers))
+    }
+
     pub async fn set_extra_headers(&self, headers: HashMap<String, String>) {
         *self.extra_headers.write().await = headers;
     }
@@ -768,6 +908,7 @@ impl StealthHttpClient {
 
 #[cfg(all(test, feature = "stealth"))]
 mod tests {
+    use std::collections::HashMap;
     use std::io::{Read, Write};
     use std::sync::Arc;
     use std::time::Duration;
@@ -835,6 +976,144 @@ mod tests {
                     .map(|(_,value)|value.trim()).collect::<Vec<_>>();
                 assert_eq!(agents,vec![if override_mode == 2 {"RequestUA/3.0"} else if extra {"HeaderUA/2.0"} else {"TestingUA/1.0"}],"scripted={scripted}, override={override_mode}: {wire}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn stealth_user_agent_override_updates_client_hints() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let n = stream.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+        let client = StealthHttpClient::with_proxy(Arc::new(CookieJar::new()), None, true)
+            .with_user_agent(Some(ua.into()));
+        client.fetch(&url).await.expect("fixture must be reachable");
+        let wire = server.await.unwrap();
+        let header = |name: &str| {
+            wire.lines()
+                .filter_map(|line| line.split_once(':'))
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(header("user-agent"), vec![ua.to_string()]);
+        let sec_ch_ua = header("sec-ch-ua");
+        assert_eq!(sec_ch_ua.len(), 1, "one sec-ch-ua expected: {wire}");
+        assert!(sec_ch_ua[0].contains("v=\"120\""), "{}", sec_ch_ua[0]);
+        assert_eq!(
+            header("sec-ch-ua-platform"),
+            vec!["\"Windows\"".to_string()],
+            "{wire}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stealth_header_order_matches_chrome_for_navigation_and_fetch() {
+        let position = |wire: &str, name: &str| {
+            wire.lines()
+                .filter_map(|line| line.split_once(':'))
+                .map(|(key, _)| key.trim().to_ascii_lowercase())
+                .position(|key| key == name)
+                .unwrap_or_else(|| panic!("missing {name} in {wire}"))
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let n = stream.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let client = StealthHttpClient::with_proxy(Arc::new(CookieJar::new()), None, true);
+        client.fetch(&url).await.unwrap();
+        let navigation = server.await.unwrap();
+        for (before, after) in [
+            ("sec-ch-ua", "upgrade-insecure-requests"),
+            ("upgrade-insecure-requests", "user-agent"),
+            ("user-agent", "accept"),
+            ("accept", "sec-fetch-site"),
+            ("sec-fetch-site", "sec-fetch-mode"),
+            ("sec-fetch-mode", "sec-fetch-user"),
+            ("sec-fetch-user", "sec-fetch-dest"),
+            ("sec-fetch-dest", "accept-encoding"),
+            ("accept-encoding", "accept-language"),
+            ("accept-language", "priority"),
+        ] {
+            assert!(
+                position(&navigation, before) < position(&navigation, after),
+                "{before} must precede {after}: {navigation}"
+            );
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let n = stream.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let mut headers = HashMap::new();
+        headers.insert("accept".to_string(), "application/json".to_string());
+        headers.insert("origin".to_string(), "https://example.com".to_string());
+        headers.insert("sec-fetch-site".to_string(), "cross-site".to_string());
+        headers.insert("sec-fetch-mode".to_string(), "cors".to_string());
+        headers.insert("sec-fetch-dest".to_string(), "empty".to_string());
+        client
+            .send_single("GET", &url, &headers, &[], false, false)
+            .await
+            .unwrap();
+        let fetch = server.await.unwrap();
+        for (before, after) in [
+            ("sec-ch-ua-platform", "user-agent"),
+            ("user-agent", "sec-ch-ua"),
+            ("sec-ch-ua", "sec-ch-ua-mobile"),
+            ("sec-ch-ua-mobile", "accept"),
+            ("accept", "origin"),
+            ("origin", "sec-fetch-site"),
+            ("sec-fetch-site", "sec-fetch-mode"),
+            ("sec-fetch-mode", "sec-fetch-dest"),
+            ("sec-fetch-dest", "accept-encoding"),
+            ("accept-encoding", "accept-language"),
+            ("accept-language", "priority"),
+        ] {
+            assert!(
+                position(&fetch, before) < position(&fetch, after),
+                "{before} must precede {after}: {fetch}"
+            );
         }
     }
 
