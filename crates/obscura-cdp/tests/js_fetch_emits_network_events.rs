@@ -686,9 +686,9 @@ async fn stealth_fetch_records_redirect_identity_and_readable_response_body() {
         event.method.starts_with("Network.") && event.params["requestId"] == request_id
     ).collect::<Vec<_>>();
     assert_eq!(events.iter().map(|event| event.method.as_str()).collect::<Vec<_>>(),
-        ["Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFinished"]);
-    assert_eq!(events[1].params["response"]["status"], 200);
-    assert_eq!(events[2].params["encodedDataLength"], 12);
+        ["Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo", "Network.responseReceived", "Network.loadingFinished"]);
+    assert_eq!(events[2].params["response"]["status"], 200);
+    assert_eq!(events[3].params["encodedDataLength"], 12);
     let body = cdp(&mut ctx, 2, "Network.getResponseBody", json!({"requestId":request_id}), &session).await;
     assert_eq!(body["body"], r#"{"value":42}"#);
     assert_eq!(body["base64Encoded"], false);

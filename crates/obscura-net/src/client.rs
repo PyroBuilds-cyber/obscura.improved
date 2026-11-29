@@ -34,7 +34,7 @@ fn configured_root_paths() -> Vec<std::path::PathBuf> {
     paths
 }
 
-fn configured_root_certificates() -> &'static [rustls::pki_types::CertificateDer<'static>] {
+pub(crate) fn configured_root_certificates() -> &'static [rustls::pki_types::CertificateDer<'static>] {
     use rustls::pki_types::{pem::PemObject, CertificateDer};
     static ROOTS: OnceLock<Vec<CertificateDer<'static>>> = OnceLock::new();
 

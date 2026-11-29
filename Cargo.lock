@@ -2166,6 +2166,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "url",
+ "webpki-root-certs",
  "webpki-roots 1.0.10",
  "wreq",
  "wreq-util",
