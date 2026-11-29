@@ -70,6 +70,17 @@ cards live, while the default UA returned 0. `--dump original` is the plain-fetc
 alternative. A new CLI test asserts the override reaches the origin request. The
 browser shell itself still does not hydrate; that deeper path has no trace yet.
 
+### F-011: CDP command stalls are page-task time (#1242, #1433, #1515) (open)
+
+Playwright 1.64.1 against `obscura serve` on `https://github.com` measured
+navigate 2.5 s, first `Runtime.evaluate` 7.9 s, then 403 ms and 2 ms. With
+`OBSCURA_RENDER_INTENT=0` the 6.5 s stall moved to the second evaluate, so it is
+the page's JS task chain, not layout or paint. A 20,000-node page still raises
+RSS from 90 MB to 431 MB on the first `boundingBox`, though later boxes are
+15-19 ms. `getByRole('heading', {level: 1})` now returns the heading on both a
+simple page and live French Wikipedia, so that part of #1433 no longer throws.
+The remaining work is a scheduler that regains control between page tasks.
+
 ## Open findings and limitations
 
 ### F-003: Stealth build unverified (blocker)
@@ -95,10 +106,10 @@ parsing their own header.
 
 ### F-006: Issue ledger is stale (low)
 
-`ISSUE-AUDIT.md` still reports 77 fixed and 18 open. This pass closed #737,
-#1038 and #1648 and partially closed #933 and #1216, so the derived state is
-80 fixed, 15 open, 7 blocked and 1 inconclusive. Refresh the counts and the
-deferred table before using it for planning.
+This pass now records 84 fixed, 12 open, 7 blocked and 0 inconclusive. #737,
+#783, #921, #993, #1038, #1050 and #1648 are closed; #933 and #1216 are
+partially closed. #1242 moved from INCONCLUSIVE to OPEN after a live GitHub
+capture. Refresh the counts and deferred table before using them for planning.
 
 ### F-007: No live/soak evidence for several issues (blocker)
 

@@ -5,11 +5,11 @@ Ordered by user-visible impact and ability to verify on this host.
 1. **Refresh `ISSUE-AUDIT.md`.** Update the counts, the deferred table and the
    five rows changed in this pass. This is a documentation correction, not a
    behavior change.
-2. **CDP scheduling / page lease batch (#1433 #1515).** #921 is fixed; the
-   live Wikipedia probe still showed other CDP commands delayed 5-16 s behind
-   page tasks. A shared scheduler that drains protocol work before page
-   microtasks is the highest latency win. Treat page leases and execution
-   isolation as one design.
+2. **CDP scheduling / page lease batch (#1242 #1433 #1515).** #921 is fixed;
+   live GitHub still showed a 7.9 s first evaluate and Wikipedia delayed other
+   commands 5-16 s behind page tasks. A shared scheduler that regains control
+   between page-task chains is the highest latency win. Treat page leases and
+   execution isolation as one design.
 3. **Target registry (#543).** Add a process-wide target table and
    `Target.setAutoAttach`; verify with two CDP connections and a page created by
    the first.

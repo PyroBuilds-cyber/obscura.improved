@@ -8,9 +8,9 @@ Derived from the 2026-11-28 audit plus the fixes in this pass.
 |---|---|
 | Audited issues | 155 |
 | Fixed/implemented | 84 |
-| Still open | 11 |
+| Still open | 12 |
 | Blocked | 7 |
-| Inconclusive | 1 |
+| Inconclusive | 0 |
 | Unrecognised as defects | 52 |
 
 ## Closed in this pass
@@ -27,11 +27,11 @@ Derived from the 2026-11-28 audit plus the fixes in this pass.
 | #921 | `c35519f` | Input commands answer immediately during a JS-triggered navigation |
 | #993 | verified | UA override returns Craigslist's server-rendered results |
 
-## Open (11)
+## Open (12)
 
 | Area | Issues | Next concrete action |
 |---|---|---|
-| CDP scheduling and target model | #543 #1433 #1515 | Add a shared target registry and prioritize CDP commands over queued page work; then revisit page leases and execution isolation |
+| CDP scheduling and target model | #543 #1242 #1433 #1515 | Add a shared target registry and prioritize CDP commands over queued page work; then revisit page leases and execution isolation |
 | CDP live reporter surface | #807 | Needs the reporter's exact SPA fixture |
 | Renderer conformance | #933 | Implement sub/super/length vertical offsets and strut metrics |
 | Reliability/performance | #683 | Live ad-heavy fixture |
@@ -42,10 +42,9 @@ Derived from the 2026-11-28 audit plus the fixes in this pass.
 #866 #878 #925 #1323 #1356 #1587 #1680. These still need live fixtures,
 reporter applications or soak environments; no verdict was downgraded.
 
-## Inconclusive (1)
+## Inconclusive (0)
 
-#1242. It needs a paired 1.7 s latency capture to establish the claimed
-regression rather than a single sample.
+None. #1242 is now confirmed OPEN with a live GitHub capture.
 
 ## Notes on partial closures
 
