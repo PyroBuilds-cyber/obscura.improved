@@ -6062,8 +6062,13 @@ class Element extends Node {
     });
     return rect;
   }
+  // Only the documentElement exposes the document's scrolling area. Chromium
+  // answers body.scrollWidth/scrollHeight from body's own element scroll box,
+  // so a body inset by margins or padding reports its padding box plus its
+  // overflowing content, not the root overflow. Non-render builds keep the
+  // synthetic viewport-sized body metrics that scraping consumers rely on.
   get scrollWidth() {
-    if (this._isViewportRoot()) {
+    if (this.tagName === 'HTML') {
       const metrics = this._renderScrollMetrics();
       return metrics
         ? Math.round(Math.max(0, metrics.scrollWidth || 0))
@@ -6073,10 +6078,11 @@ class Element extends Node {
     if (metrics !== undefined) {
       return metrics ? Math.round(Math.max(0, metrics.scrollWidth || 0)) : 0;
     }
+    if (this.tagName === 'BODY') return globalThis.innerWidth || 1280;
     return 100;
   }
   get scrollHeight() {
-    if (this._isViewportRoot()) {
+    if (this.tagName === 'HTML') {
       const metrics = this._renderScrollMetrics();
       return metrics
         ? Math.round(Math.max(0, metrics.scrollHeight || 0))
@@ -6086,6 +6092,7 @@ class Element extends Node {
     if (metrics !== undefined) {
       return metrics ? Math.round(Math.max(0, metrics.scrollHeight || 0)) : 0;
     }
+    if (this.tagName === 'BODY') return globalThis.innerHeight || 720;
     return 20;
   }
   _isViewportRoot() {

@@ -17228,6 +17228,38 @@ mod tests {
 
     #[cfg(feature = "render")]
     #[tokio::test(flavor = "current_thread")]
+    async fn body_scroll_metrics_use_element_scroll_box() {
+        let dom = parse_html(
+            r#"<html style="margin:0"><body id="body" style="margin:24px">
+                <div style="width:100px;height:700px"></div>
+            </body></html>"#,
+        );
+        let mut rt = ObscuraJsRuntime::new();
+        rt.set_dom(dom);
+        rt.set_viewport(320.0, 200.0);
+        rt.run_page_init();
+
+        let result = rt
+            .evaluate(
+                r#"
+                const body = document.getElementById("body");
+                const root = document.documentElement;
+                return [
+                    body.scrollWidth, body.scrollHeight,
+                    body.clientWidth, body.clientHeight,
+                    root.scrollWidth, root.scrollHeight,
+                ];
+                "#,
+            )
+            .unwrap();
+        // Chromium answers body.scrollWidth/scrollHeight from body's element
+        // scroll box: its 272x700 padding box plus local overflow. The 24px
+        // body margins only enlarge the root document scrolling area.
+        assert_eq!(result, serde_json::json!([272, 700, 272, 700, 320, 748]));
+    }
+
+    #[cfg(feature = "render")]
+    #[tokio::test(flavor = "current_thread")]
     async fn rendered_window_scroll_events_require_actual_movement() {
         let dom = parse_html(
             r#"<html style="margin:0"><body style="margin:0">
