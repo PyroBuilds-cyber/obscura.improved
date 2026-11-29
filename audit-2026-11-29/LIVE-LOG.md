@@ -45,8 +45,14 @@ Remote `refs/heads/main` matched `96a9c0b` after the last push.
 
 ### #933
 
-- Render suite: 773/773, 1 skipped.
+- Render suite: 777/777, 1 skipped.
 - New tests for inline-flex atoms and real `<img>` baseline alignment.
+- Follow-up `0c12052`: text-run `sub`, `super`, `text-top`, `text-bottom`,
+  pixel lengths and percentages shift painted glyphs and grow the line box.
+  `vertical_align_layout` 2/2 and `vertical_align_paint` 1/1.
+- Live CLI probe with a 20px/24px inline-block: plain 24px, super 32px, sub
+  29px. Chrome reports 24px and 32px for the first two.
+- Still open: the same offsets on atomic images and the parent strut descent.
 
 ### #1648
 

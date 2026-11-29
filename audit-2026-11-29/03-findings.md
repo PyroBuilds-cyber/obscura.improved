@@ -38,6 +38,13 @@ inline-level boxes. Table cells still treat baseline as top. Commit `7290737`.
 `inline_images_default_to_baseline_alignment`, plus the existing
 `inline_atomic_vertical_align_controls_cross_axis_placement`.
 
+**Follow-up (`0c12052`):** text runs now shift for `sub`, `super`,
+`text-top`, `text-bottom`, pixel lengths and percentages, and the shifted
+run's vertical extent grows the line box. `vertical_align_layout` covers
+parsing and growth; `vertical_align_paint` checks the painted glyph rows.
+Atomic replaced elements still baseline-align for these values, and the
+parent strut descent is still missing, so #933 stays open.
+
 ### F-008: #783 and #1050 were already fixed but unverified (verified)
 
 **#783:** the reported trigger is a CDP client that resets TCP without a close

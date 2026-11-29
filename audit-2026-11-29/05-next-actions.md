@@ -13,9 +13,10 @@ Ordered by user-visible impact and ability to verify on this host.
 3. **Target registry (#543).** Add a process-wide target table and
    `Target.setAutoAttach`; verify with two CDP connections and a page created by
    the first.
-4. **Vertical-align completion (#933).** Add per-run offsets in the text engine
-   for `sub`, `super`, `text-top`, `text-bottom`, lengths and percentages, and
-   account for the line strut in ascent/descent. Use the existing issue probe
+4. **Vertical-align completion (#933).** Text-run offsets for `sub`, `super`,
+   `text-top`, `text-bottom`, lengths and percentages are implemented in
+   `0c12052`. Still add the same offsets to atomic replaced elements and
+   account for the line strut in ascent/descent. Use the issue's image table
    and a Chrome geometry comparison. This is the only remaining layout item
    from the original #933/#1050 pair.
 5. **CSP follow-up.** Parse child-frame policies, emit

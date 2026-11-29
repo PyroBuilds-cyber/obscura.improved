@@ -16,8 +16,10 @@ found, and what remains.
   verified by focused regressions and live checks):
   `c9a35ae` (#737), `94c75b0` (#1216 default transport), `4ee78a5` (#1038),
   `7290737` (#933 baseline half), `96a9c0b` (#1648).
-- The post-CSP full workspace gate is green: 3,014 passed (1 slow), 5 skipped,
-  0 failed in 224.6 s at `96a9c0b`.
+- The latest full workspace gate is green: 3,022 passed (1 slow), 5 skipped,
+  0 failed in 224.2 s after `0c12052`.
+- `0c12052` implements text-run `vertical-align` offsets and line-box growth;
+  atomic replaced-element offsets and strut metrics remain open.
 - New issue found by testing: CSP was enforced neither in the navigation
   resource warmup nor in the scripted image loader. The warmup bypass was
   exposed by the first version of the new page test and closed in `96a9c0b`.
