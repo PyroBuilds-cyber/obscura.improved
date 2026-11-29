@@ -563,14 +563,12 @@ pub async fn handle(
         }
         "getBoxModel" => {
             let page = ctx.get_session_page_mut(session_id).ok_or("No page")?;
-            let node_id = match resolve_node_id(page, params) {
-                Ok(nid) => nid,
-                Err(_) => return Ok(json!(null)),
-            };
+            let node_id = resolve_node_id(page, params)?;
             let code = format!(
                 "(function() {{\
                     var el = globalThis._wrap && globalThis._wrap({0});\
                     if (!el || typeof el.getBoundingClientRect !== 'function') return null;\
+                    if (el.getClientRects().length === 0) return null;\
                     var r = el.getBoundingClientRect();\
                     return [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom,\
                             r.width, r.height];\
@@ -578,51 +576,53 @@ pub async fn handle(
                 node_id
             );
             let val = page.evaluate(&code);
-            let (quad, w, h) = if let Some(arr) = val.as_array() {
-                let nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
-                if nums.len() >= 10 {
-                    let q: Vec<Value> = nums[..8].iter().map(|n| coord_value(*n)).collect();
-                    (q, nums[8], nums[9])
-                } else {
-                    (vec![json!(8),json!(8),json!(108),json!(8),json!(108),json!(28),json!(8),json!(28)], 100.0, 20.0)
-                }
-            } else {
-                (vec![json!(8),json!(8),json!(108),json!(8),json!(108),json!(28),json!(8),json!(28)], 100.0, 20.0)
-            };
+            let nums: Vec<f64> = val
+                .as_array()
+                .map(|arr| arr.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            if nums.len() < 10 {
+                return Err("Could not compute box model.".to_string());
+            }
+            let quad: Vec<Value> = nums[..8].iter().map(|n| coord_value(*n)).collect();
             Ok(json!({
                 "model": {
                     "content": quad.clone(),
                     "padding": quad.clone(),
                     "border": quad.clone(),
                     "margin": quad,
-                    "width": coord_value(w), "height": coord_value(h),
+                    "width": coord_value(nums[8]), "height": coord_value(nums[9]),
                 }
             }))
         }
         "getContentQuads" => {
             let page = ctx.get_session_page_mut(session_id).ok_or("No page")?;
-            let node_id = match resolve_node_id(page, params) {
-                Ok(nid) => nid,
-                Err(_) => return Ok(json!(null)),
-            };
+            let node_id = resolve_node_id(page, params)?;
             let code = format!(
                 "(function() {{\
                     var el = globalThis._wrap && globalThis._wrap({0});\
-                    if (!el || typeof el.getBoundingClientRect !== 'function') return null;\
-                    var r = el.getBoundingClientRect();\
-                    return [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom];\
+                    if (!el || typeof el.getClientRects !== 'function') return null;\
+                    return Array.from(el.getClientRects(), function(r) {{\
+                        return [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom];\
+                    }});\
                 }})()",
                 node_id
             );
             let val = page.evaluate(&code);
-            let quad = if let Some(arr) = val.as_array() {
-                let nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
-                if nums.len() == 8 { nums.iter().map(|n| coord_value(*n)).collect::<Vec<_>>() }
-                else { vec![json!(8),json!(8),json!(108),json!(8),json!(108),json!(28),json!(8),json!(28)] }
-            } else {
-                vec![json!(8),json!(8),json!(108),json!(8),json!(108),json!(28),json!(8),json!(28)]
+            let Some(rects) = val.as_array() else {
+                return Err("Could not compute content quads.".to_string());
             };
-            Ok(json!({ "quads": [quad] }))
+            let mut quads = Vec::with_capacity(rects.len());
+            for rect in rects {
+                let nums: Vec<f64> = rect
+                    .as_array()
+                    .map(|arr| arr.iter().filter_map(Value::as_f64).collect())
+                    .unwrap_or_default();
+                if nums.len() != 8 {
+                    return Err("Could not compute content quads.".to_string());
+                }
+                quads.push(nums.iter().map(|n| coord_value(*n)).collect::<Vec<_>>());
+            }
+            Ok(json!({ "quads": quads }))
         }
         _ => Err(format!("Unknown DOM method: {}", method)),
     }
@@ -884,6 +884,119 @@ mod tests {
             res.is_err(),
             "resolveNode must error on an unresolvable objectId, got: {res:?}"
         );
+    }
+
+    // A node that has no layout box must not get a made-up 100x20 quad.
+    // Chromium errors DOM.getBoxModel and returns an empty DOM.getContentQuads;
+    // a silent fake box makes Playwright actionability poll forever (#807).
+    // The default build intentionally synthesizes a stable box for every node
+    // (#45), so this is only meaningful with the renderer's real geometry.
+    #[cfg(feature = "render")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn box_model_errors_and_content_quads_are_empty_without_a_layout_box() {
+        let mut ctx = CdpContext::new();
+        let page_id = ctx.create_page();
+        let session = Some(format!("{page_id}-session"));
+        ctx.sessions.insert(session.clone().unwrap(), page_id);
+        crate::domains::page::handle(
+            "navigate",
+            &json!({
+                "url": "data:text/html,<div id=hidden style='display:none'></div><div id=box style='width:10px;height:20px'></div>",
+                "waitUntil": "load"
+            }),
+            &mut ctx,
+            &session,
+        )
+        .await
+        .expect("navigate should succeed");
+
+        let hidden = handle("querySelector", &json!({ "selector": "#hidden" }), &mut ctx, &session)
+            .await
+            .expect("querySelector should succeed")["nodeId"]
+            .as_u64()
+            .expect("hidden nodeId");
+        let laid_out = handle("querySelector", &json!({ "selector": "#box" }), &mut ctx, &session)
+            .await
+            .expect("querySelector should succeed")["nodeId"]
+            .as_u64()
+            .expect("box nodeId");
+
+        let error = handle(
+            "getBoxModel",
+            &json!({ "nodeId": hidden }),
+            &mut ctx,
+            &session,
+        )
+        .await
+        .expect_err("a display:none node has no box model");
+        assert_eq!(error, "Could not compute box model.");
+
+        let quads = handle(
+            "getContentQuads",
+            &json!({ "nodeId": hidden }),
+            &mut ctx,
+            &session,
+        )
+        .await
+        .expect("getContentQuads should succeed");
+        assert_eq!(quads["quads"], json!([]));
+
+        let model = handle(
+            "getBoxModel",
+            &json!({ "nodeId": laid_out }),
+            &mut ctx,
+            &session,
+        )
+        .await
+        .expect("a laid-out node has a box model");
+        assert_eq!(model["model"]["width"], json!(10));
+        assert_eq!(model["model"]["height"], json!(20));
+
+        let quads = handle(
+            "getContentQuads",
+            &json!({ "nodeId": laid_out }),
+            &mut ctx,
+            &session,
+        )
+        .await
+        .expect("getContentQuads should succeed");
+        assert_eq!(quads["quads"].as_array().map(Vec::len), Some(1));
+
+        let missing = handle(
+            "getBoxModel",
+            &json!({ "nodeId": 999_999 }),
+            &mut ctx,
+            &session,
+        )
+        .await;
+        assert!(missing.is_err(), "a missing node must not get a fake quad");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn box_model_errors_on_a_missing_node() {
+        let mut ctx = CdpContext::new();
+        let page_id = ctx.create_page();
+        let session = Some(format!("{page_id}-session"));
+        ctx.sessions.insert(session.clone().unwrap(), page_id);
+        crate::domains::page::handle(
+            "navigate",
+            &json!({ "url": "data:text/html,<p>hi</p>", "waitUntil": "load" }),
+            &mut ctx,
+            &session,
+        )
+        .await
+        .expect("navigate should succeed");
+
+        for method in ["getBoxModel", "getContentQuads"] {
+            let result = handle(
+                method,
+                &json!({ "nodeId": 999_999 }),
+                &mut ctx,
+                &session,
+            )
+            .await;
+            assert!(result.is_err(), "{method} must not invent a quad for a missing node");
+        }
     }
 
     #[tokio::test]
