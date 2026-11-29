@@ -206,7 +206,7 @@ After closing #1327/#1329, #1655, #1333, #1580, #1682, #1662, #1696, #1663, #166
 
 | Area | Issues | Why parked | Next action |
 |---|---|---|---|
-| CDP/Playwright protocol surface | #543 #1242 #1433 | #1242/#1433 still share command scheduling, which a live GitHub probe shows delayed by 6-8 s while page tasks run even after load; #543 needs a shared target/interception registry. | Prioritize CDP commands over queued page work; then revisit the protocol gaps. |
+| CDP/Playwright protocol surface | #543 #1433 | #1242 is fixed by command preemption; #1433 remains the one-time layout and geometry-cache cost, and #543 needs a shared target/interception registry. | Measure and reduce the #1433 layout cost; revisit the protocol gaps. |
 | Next.js dev hydration | #1680 | The local Next 16.4.5 dev fixture never commits in Chromium either, even after clearing the production `.next`; its Flight payload references undefined debug/model rows. A Next 15.5.6 copy hydrates in Obscura under webpack and Turbopack dev. | Obtain the reporter's app or a Next 16 dev setup that hydrates in Chromium, then re-test. |
 | Live anti-bot challenges | #878 #925 #1587 | Turnstile, DDoS-Guard and Baidu serve challenges that need a live fixture or a different egress IP. | Re-test when a challenge fixture or an unblocked address is available. |
 
