@@ -1990,6 +1990,30 @@ async fn pump_and_forward_screencast_frames(
     forward_pending_events(ctx, reply_tx);
 }
 
+// Input commands that only act on the current document. While a navigation is
+// in flight these are answered at once for the navigating target, matching
+// Chromium's timing (#921).
+fn parse_input_event(text: &str) -> Option<CdpRequest> {
+    let req: CdpRequest = serde_json::from_str(text).ok()?;
+    matches!(
+        req.method.as_str(),
+        "Input.dispatchKeyEvent"
+            | "Input.dispatchMouseEvent"
+            | "Input.insertText"
+            | "Input.dispatchTouchEvent"
+    )
+    .then_some(req)
+}
+
+// Whether `session_id` is attached to the page `page_id`. During a navigation
+// the page is removed from `ctx.pages`, so only the session table can answer.
+fn session_targets_page(ctx: &CdpContext, session_id: &Option<String>, page_id: &str) -> bool {
+    session_id
+        .as_ref()
+        .and_then(|sid| ctx.sessions.get(sid))
+        .is_some_and(|pid| pid == page_id)
+}
+
 // Whether a raw CDP frame is a navigate/reload call, and so should take
 // the spawn-and-defer navigation path. Matching on the parsed method rather than
 // a `contains("Page.navigate")` substring avoids catching
@@ -2397,6 +2421,24 @@ async fn process_with_interception(
                             // this side; the actual V8 work happens back on
                             // the nav task's thread.
                             handle_fetch_resolution(&msg.text, &msg.reply_tx, intercepted_paused);
+                        } else if let Some(req) = parse_input_event(&msg.text)
+                            .filter(|req| session_targets_page(ctx, &req.session_id, &page_id))
+                        {
+                            // Chromium answers input at once while a navigation
+                            // loads. Obscura cannot enter V8 from this loop while
+                            // the nav task owns the page's isolate, so the event
+                            // is acknowledged with an empty result but not
+                            // executed. The divergence is scoped to the one
+                            // navigating target; input for any other page stays
+                            // on the deferred path and runs after the load.
+                            tracing::debug!(
+                                "INTERCEPTION: acknowledging {} (id={}) without executing it, its target is navigating",
+                                req.method, req.id
+                            );
+                            let resp = crate::types::CdpResponse::success(req.id, json!({}), req.session_id);
+                            if let Ok(json) = serde_json::to_string(&resp) {
+                                let _ = msg.reply_tx.send(json);
+                            }
                         } else {
                             // UNSAFE during nav: would route through dispatch,
                             // which can `suspend_js` other pages and trip the
@@ -2861,6 +2903,206 @@ async fn handle_connection_ws(
 
 #[cfg(test)]
 mod tests {
+    struct InputTestConnection {
+        server_tx: Option<tokio::sync::mpsc::UnboundedSender<super::ServerMessage>>,
+        reply_tx: tokio::sync::mpsc::UnboundedSender<String>,
+        reply_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+        processor: tokio::task::JoinHandle<()>,
+        next_id: u64,
+    }
+
+    impl InputTestConnection {
+        async fn start() -> Self {
+            std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+            let context = crate::dispatch::CdpContext::new().default_context;
+            let (server_tx, server_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel();
+            let processor = tokio::task::spawn_local(super::cdp_processor(
+                server_rx,
+                context,
+                std::sync::Arc::new(tokio::sync::Notify::new()),
+                Default::default(),
+                None,
+            ));
+            server_tx
+                .send(super::ServerMessage::NewConnection { reply_tx: reply_tx.clone() })
+                .unwrap();
+            let init = tokio::time::timeout(std::time::Duration::from_secs(5), reply_rx.recv())
+                .await
+                .expect("processor init")
+                .expect("processor reply channel");
+            assert!(init.contains("__init"), "{init}");
+            Self { server_tx: Some(server_tx), reply_tx, reply_rx, processor, next_id: 1 }
+        }
+
+        fn send(&mut self, method: &str, session_id: Option<&str>, params: serde_json::Value) -> u64 {
+            let id = self.next_id;
+            self.next_id += 1;
+            let mut value = json!({"id": id, "method": method, "params": params});
+            if let Some(session_id) = session_id {
+                value["sessionId"] = json!(session_id);
+            }
+            self.server_tx
+                .as_ref()
+                .unwrap()
+                .send(super::ServerMessage::Cdp(super::CdpMessage {
+                    text: value.to_string(),
+                    reply_tx: self.reply_tx.clone(),
+                }))
+                .unwrap();
+            id
+        }
+
+        async fn wait_for(&mut self, id: u64) -> (serde_json::Value, std::time::Duration) {
+            let started = std::time::Instant::now();
+            loop {
+                let text = tokio::time::timeout(std::time::Duration::from_secs(10), self.reply_rx.recv())
+                    .await
+                    .unwrap_or_else(|_| panic!("response {id} timeout"))
+                    .expect("processor reply channel");
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["id"] == id {
+                    return (value, started.elapsed());
+                }
+            }
+        }
+
+        async fn open_page(&mut self, url: &str) -> String {
+            let create = self.send("Target.createTarget", None, json!({"url": "about:blank"}));
+            let (created, _) = self.wait_for(create).await;
+            let target = created["result"]["targetId"].as_str().unwrap().to_string();
+            let attach = self.send(
+                "Target.attachToTarget",
+                None,
+                json!({"targetId": target, "flatten": true}),
+            );
+            let (attached, _) = self.wait_for(attach).await;
+            let session = attached["result"]["sessionId"].as_str().unwrap().to_string();
+            let navigate = self.send(
+                "Page.navigate",
+                Some(&session),
+                json!({"url": url, "waitUntil": "load"}),
+            );
+            let (navigated, _) = self.wait_for(navigate).await;
+            assert!(navigated["error"].is_null(), "navigate failed: {navigated}");
+            session
+        }
+
+        async fn evaluate(&mut self, session: &str, expression: &str) -> serde_json::Value {
+            let id = self.send(
+                "Runtime.evaluate",
+                Some(session),
+                json!({"expression": expression, "returnByValue": true}),
+            );
+            let (value, _) = self.wait_for(id).await;
+            value["result"]["result"]["value"].clone()
+        }
+
+        async fn center_of(&mut self, session: &str, selector: &str) -> (f64, f64) {
+            let position = self
+                .evaluate(
+                    session,
+                    &format!(
+                        "(r => [r.left + r.width / 2, r.top + r.height / 2])(document.querySelector('{selector}').getBoundingClientRect())"
+                    ),
+                )
+                .await;
+            (position[0].as_f64().unwrap(), position[1].as_f64().unwrap())
+        }
+
+        async fn finish(mut self) {
+            self.server_tx.take();
+            tokio::time::timeout(std::time::Duration::from_secs(5), self.processor)
+                .await
+                .expect("processor shutdown timeout")
+                .expect("processor task");
+        }
+    }
+
+    async fn serve_slow_form() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::task::spawn_local(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                tokio::task::spawn_local(async move {
+                    let mut buffer = [0u8; 2048];
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]);
+                    if request.starts_with("GET /slow") {
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    }
+                    let body = "<html><body><form method=get action=/slow><input id=q name=q></form><a id=l href=/slow>go</a></body></html>";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{address}/")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn input_events_are_answered_while_js_triggered_navigation_is_in_flight() {
+        tokio::task::LocalSet::new().run_until(async {
+            let base = serve_slow_form().await;
+            let mut connection = InputTestConnection::start().await;
+            let session = connection.open_page(&base).await;
+            connection
+                .evaluate(&session, "document.getElementById('q').focus()")
+                .await;
+            let key = |event_type: &str| {
+                json!({"type": event_type, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})
+            };
+            connection.send("Input.dispatchKeyEvent", Some(&session), key("keyDown"));
+            let key_up = connection.send("Input.dispatchKeyEvent", Some(&session), key("keyUp"));
+            let (reply, elapsed) = connection.wait_for(key_up).await;
+            assert!(reply["error"].is_null(), "keyUp failed: {reply}");
+            assert!(
+                elapsed < std::time::Duration::from_millis(500),
+                "keyUp was blocked behind the navigation for {elapsed:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+            let href = connection.evaluate(&session, "location.href").await;
+            assert!(
+                href.as_str().unwrap_or("").contains("/slow"),
+                "submit navigation did not complete, location is {href}"
+            );
+            connection.finish().await;
+        }).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mouse_released_on_link_is_answered_while_navigation_is_in_flight() {
+        tokio::task::LocalSet::new().run_until(async {
+            let base = serve_slow_form().await;
+            let mut connection = InputTestConnection::start().await;
+            let session = connection.open_page(&base).await;
+            let (x, y) = connection.center_of(&session, "#l").await;
+            let mouse = |event_type: &str| {
+                json!({"type": event_type, "x": x, "y": y, "button": "left", "clickCount": 1})
+            };
+            connection.send("Input.dispatchMouseEvent", Some(&session), mouse("mousePressed"));
+            let released = connection.send("Input.dispatchMouseEvent", Some(&session), mouse("mouseReleased"));
+            let (reply, elapsed) = connection.wait_for(released).await;
+            assert!(reply["error"].is_null(), "mouseReleased failed: {reply}");
+            assert!(
+                elapsed < std::time::Duration::from_millis(500),
+                "mouseReleased was blocked behind the navigation for {elapsed:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+            let href = connection.evaluate(&session, "location.href").await;
+            assert!(
+                href.as_str().unwrap_or("").contains("/slow"),
+                "click navigation did not complete, location is {href}"
+            );
+            connection.finish().await;
+        }).await;
+    }
+
     #[test]
     fn local_storage_delta_does_not_discard_existing_values_when_profile_is_full() {
         use obscura_js::ops::OriginStorage;
