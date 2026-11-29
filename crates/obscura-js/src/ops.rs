@@ -4425,6 +4425,40 @@ fn sanitize_redirect_headers(
     }
 }
 
+async fn send_reqwest_preflight(
+    client: &reqwest::Client,
+    url: &str,
+    origin: &str,
+    method: &str,
+    request_headers: &[String],
+    user_agent: &str,
+    allow_private_network: bool,
+    proxy_url: Option<&str>,
+) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap), deno_error::JsErrorBox> {
+    let mut preflight_request = client
+        .request(reqwest::Method::OPTIONS, url)
+        .timeout(fetch_timeout())
+        .header("Origin", origin)
+        .header("User-Agent", user_agent)
+        .header("Access-Control-Request-Method", method);
+    if !request_headers.is_empty() {
+        preflight_request = preflight_request.header(
+            "Access-Control-Request-Headers",
+            request_headers.join(","),
+        );
+    }
+    let response = obscura_net::send_with_aia(
+        preflight_request,
+        allow_private_network,
+        proxy_url,
+    )
+    .await
+    .map_err(|error| {
+        deno_error::JsErrorBox::generic(format!("CORS preflight failed: {}", error))
+    })?;
+    Ok((response.status(), response.headers().clone()))
+}
+
 fn cors_response_allows(
     credentials: FetchCredentials,
     page_origin: &str,
@@ -5129,56 +5163,78 @@ async fn fetch_url_inner(
 
     if needs_preflight {
         #[cfg(feature = "stealth")]
-        let user_agent = {
-            let stealth = {
-                let st = state.borrow();
-                let gs = st.borrow::<SharedState>().borrow();
-                gs.stealth_client.clone()
-            };
-            match stealth {
-                Some(stealth) => stealth.user_agent().await,
-                None => user_agent.clone(),
-            }
+        let stealth_client = {
+            let st = state.borrow();
+            let gs = st.borrow::<SharedState>().borrow();
+            gs.stealth_client.clone()
         };
-        let mut preflight_request = client
-            .request(reqwest::Method::OPTIONS, &url)
-            .timeout(fetch_timeout())
-            .header("Origin", &page_origin)
-            .header("User-Agent", &user_agent)
-            .header("Access-Control-Request-Method", method.as_str());
-        if !unsafe_header_names.is_empty() {
-            preflight_request = preflight_request.header(
-                "Access-Control-Request-Headers",
-                unsafe_header_names.join(","),
-            );
-        }
-        let preflight = obscura_net::send_with_aia(
-            preflight_request,
+        #[cfg(feature = "stealth")]
+        let (preflight_status, preflight_headers) = if let Some(stealth) = stealth_client {
+            let parsed = url::Url::parse(&url).map_err(|error| {
+                deno_error::JsErrorBox::generic(format!("CORS preflight URL is invalid: {}", error))
+            })?;
+            let (status, headers) = stealth
+                .send_cors_preflight(&parsed, &page_origin, method.as_str(), &unsafe_header_names)
+                .await
+                .map_err(|error| {
+                    deno_error::JsErrorBox::generic(format!("CORS preflight failed: {}", error))
+                })?;
+            let mut header_map = reqwest::header::HeaderMap::new();
+            for (name, value) in headers {
+                let (Ok(name), Ok(value)) = (
+                    reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+                    reqwest::header::HeaderValue::from_str(&value),
+                ) else {
+                    continue;
+                };
+                header_map.insert(name, value);
+            }
+            (
+                reqwest::StatusCode::from_u16(status)
+                    .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+                header_map,
+            )
+        } else {
+            send_reqwest_preflight(
+                &client,
+                &url,
+                &page_origin,
+                method.as_str(),
+                &unsafe_header_names,
+                &user_agent,
+                allow_private_network,
+                proxy_url.as_deref(),
+            )
+            .await?
+        };
+        #[cfg(not(feature = "stealth"))]
+        let (preflight_status, preflight_headers) = send_reqwest_preflight(
+            &client,
+            &url,
+            &page_origin,
+            method.as_str(),
+            &unsafe_header_names,
+            &user_agent,
             allow_private_network,
             proxy_url.as_deref(),
         )
-        .await
-        .map_err(|e| {
-            deno_error::JsErrorBox::generic(format!("CORS preflight failed: {}", e))
-        })?;
+        .await?;
 
         // Fetch spec: the preflight response's status must be an ok status
         // before its CORS headers are consulted (#973).
-        if !preflight.status().is_success() {
+        if !preflight_status.is_success() {
             return Err(deno_error::JsErrorBox::generic(format!(
                 "CORS preflight returned HTTP {}",
-                preflight.status()
+                preflight_status
             )));
         }
 
-        let allowed_origin = preflight
-            .headers()
+        let allowed_origin = preflight_headers
             .get("access-control-allow-origin")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
 
-        let allow_credentials = preflight
-            .headers()
+        let allow_credentials = preflight_headers
             .get("access-control-allow-credentials")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
@@ -5190,14 +5246,14 @@ async fn fetch_url_inner(
         }
 
         let allowed_methods =
-            parse_cors_header_list(preflight.headers(), "access-control-allow-methods")
+            parse_cors_header_list(&preflight_headers, "access-control-allow-methods")
         .ok_or_else(|| {
             deno_error::JsErrorBox::generic(
                 "CORS preflight returned an invalid Access-Control-Allow-Methods value",
             )
         })?;
         let allowed_headers =
-            parse_cors_header_list(preflight.headers(), "access-control-allow-headers")
+            parse_cors_header_list(&preflight_headers, "access-control-allow-headers")
         .ok_or_else(|| {
             deno_error::JsErrorBox::generic(
                 "CORS preflight returned an invalid Access-Control-Allow-Headers value",

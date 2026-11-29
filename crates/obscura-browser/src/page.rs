@@ -3015,6 +3015,8 @@ impl Page {
         }
 
         let client = self.http_client.clone();
+        #[cfg(feature = "stealth")]
+        let stealth_client = self.stealth_client.clone();
         let page_callbacks = self.callbacks.clone();
         let script_initiator = self
             .url
@@ -3025,6 +3027,8 @@ impl Page {
             .iter()
             .map(|(idx, url)| {
                 let client = client.clone();
+                #[cfg(feature = "stealth")]
+                let stealth_client = stealth_client.clone();
                 let cbs = page_callbacks.clone();
                 let initiator = script_initiator.clone();
                 let url = url.clone();
@@ -3071,10 +3075,21 @@ impl Page {
                         return Some((idx, url, Ok((None, resp)), None));
                     }
                     let request = ResourceRequest::subresource(ResourceType::Script, &initiator);
-                    match client
+                    #[cfg(feature = "stealth")]
+                    let result = if let Some(stealth_client) = stealth_client {
+                        stealth_client
+                            .fetch_resource_with_callbacks(&parsed, request, Some(&cbs))
+                            .await
+                    } else {
+                        client
+                            .fetch_resource_with_callbacks(&parsed, request, Some(&cbs))
+                            .await
+                    };
+                    #[cfg(not(feature = "stealth"))]
+                    let result = client
                         .fetch_resource_with_callbacks(&parsed, request, Some(&cbs))
-                        .await
-                    {
+                        .await;
+                    match result {
                         Ok(resp) => Some((idx, url, Ok((None, resp)), None)),
                         Err(e) => {
                             tracing::warn!("Failed to fetch script {}: {}", url, e);
