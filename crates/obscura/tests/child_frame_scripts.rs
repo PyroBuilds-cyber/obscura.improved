@@ -55,6 +55,22 @@ const CHILD_HTML: &str = r#"<!doctype html><html><head><title>BEFORE</title></he
 </script>
 </body></html>"#;
 
+/// Issue #1714: a child on the same origin must reach the real parent window,
+/// including the iframe element that owns it.
+const SAME_ORIGIN_PARENT_HTML: &str = r#"<!doctype html><html><head><title>Parent page</title></head><body>
+<iframe id="child" src="/parent-window.html"></iframe>
+</body></html>"#;
+
+const SAME_ORIGIN_CHILD_HTML: &str = r#"<!doctype html><html><body>
+<script>
+  window.__read = (() => { try {
+    return [parent.document.title,
+      parent.navigator.userAgent === navigator.userAgent,
+      top === parent, window.frameElement && window.frameElement.id];
+  } catch (e) { return [e.name + ': ' + e.message]; } })();
+</script>
+</body></html>"#;
+
 /// The reporter's original pair: the child reports to its parent over
 /// postMessage, which is how every embedded widget returns a result.
 const MESSAGING_PARENT_HTML: &str = r#"<!doctype html><html><head><title>parent</title></head><body>
@@ -98,6 +114,8 @@ fn spawn_server(parent_html: &'static str) -> String {
                 CHILD_HTML
             } else if buf[..read].starts_with(b"GET /child-messaging.html ") {
                 MESSAGING_CHILD_HTML
+            } else if buf[..read].starts_with(b"GET /parent-window.html ") {
+                SAME_ORIGIN_CHILD_HTML
             } else {
                 parent_html
             };
@@ -145,6 +163,23 @@ async fn a_child_frame_runs_its_own_script() {
         "parent",
     );
     assert_eq!(page.evaluate("window.__ran"), serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn a_same_origin_child_frame_reads_its_parent_window() {
+    std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+    let base = spawn_server(SAME_ORIGIN_PARENT_HTML);
+
+    let browser = Browser::new().unwrap();
+    let mut page = browser.new_page().await.unwrap();
+    page.goto(&base).await.unwrap();
+    page.settle(2000).await;
+
+    assert_eq!(
+        page.evaluate_in_frame(0, "window.__read").unwrap(),
+        serde_json::json!(["Parent page", true, true, "child"]),
+        "a same-origin frame must see the real parent document, navigator and frame element"
+    );
 }
 
 #[tokio::test]

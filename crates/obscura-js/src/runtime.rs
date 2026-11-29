@@ -1239,6 +1239,96 @@ impl ObscuraJsRuntime {
             .unwrap_or(false)
     }
 
+    /// Gives a same-origin frame realm its parent's real `window` and the
+    /// `<iframe>` element instead of the opaque remote-window stand-in that
+    /// `__obscura_init` installs for every framed realm.
+    ///
+    /// Only the frame's own realm is changed; the parent keeps the frame's
+    /// globals it already received from `publish_realm_objects`. `top` is set
+    /// whenever the frame shares the page's origin. `parent` and `frameElement`
+    /// are set only when the direct parent is same-origin too, since a frame
+    /// can share the top origin while its immediate parent is cross-origin.
+    pub(crate) fn publish_parent_objects(
+        &mut self,
+        frame_id: u32,
+        parent_frame_id: u32,
+        realm: &deno_core::v8::Global<deno_core::v8::Context>,
+        same_parent: bool,
+    ) -> bool {
+        use deno_core::v8;
+
+        fn set_global(
+            scope: &mut v8::PinScope,
+            global: v8::Local<v8::Object>,
+            name: &str,
+            value: v8::Local<v8::Value>,
+        ) -> bool {
+            let Some(key) = v8::String::new(scope, name) else {
+                return false;
+            };
+            // `__obscura_init` defines these as configurable, so delete first
+            // instead of relying on an assignment to a non-writable property.
+            global.delete(scope, key.into());
+            global.set(scope, key.into(), value).unwrap_or(false)
+        }
+
+        let main_context = self.runtime().main_context();
+        let parent_context = if parent_frame_id == 0 {
+            main_context.clone()
+        } else {
+            match self.realm_states().borrow().context(parent_frame_id) {
+                Some(context) => context,
+                None => return false,
+            }
+        };
+
+        let mut entered = self.runtime();
+        let isolate = entered.v8_isolate();
+        v8::scope!(let scope, isolate);
+        let parent_context = v8::Local::new(scope, parent_context);
+        let main_context = v8::Local::new(scope, main_context);
+
+        let parent_global = {
+            let scope = &mut v8::ContextScope::new(scope, parent_context);
+            v8::Global::new(scope, parent_context.global(scope))
+        };
+        let top_global = {
+            let scope = &mut v8::ContextScope::new(scope, main_context);
+            v8::Global::new(scope, main_context.global(scope))
+        };
+        let frame_element = if same_parent {
+            let scope = &mut v8::ContextScope::new(scope, parent_context);
+            let global = parent_context.global(scope);
+            let element = v8::String::new(scope, "__obscura_frameElements")
+                .and_then(|key| global.get(scope, key.into()))
+                .and_then(|value| value.to_object(scope))
+                .and_then(|registry| {
+                    let index = v8::Integer::new_from_unsigned(scope, frame_id);
+                    registry.get(scope, index.into())
+                })
+                .filter(|value| !value.is_undefined())
+                .map(|value| v8::Global::new(scope, value));
+            element
+        } else {
+            None
+        };
+
+        let realm_context = v8::Local::new(scope, realm);
+        let scope = &mut v8::ContextScope::new(scope, realm_context);
+        let global = realm_context.global(scope);
+        let top = v8::Local::new(scope, top_global);
+        let mut ok = set_global(scope, global, "top", top.into());
+        if same_parent {
+            let parent = v8::Local::new(scope, parent_global);
+            ok = set_global(scope, global, "parent", parent.into()) && ok;
+            if let Some(element) = frame_element {
+                let element = v8::Local::new(scope, element);
+                ok = set_global(scope, global, "frameElement", element) && ok;
+            }
+        }
+        ok
+    }
+
     /// The table ops consult to find the calling realm's document.
     pub(crate) fn realm_states(&self) -> Rc<RefCell<crate::ops::RealmStates>> {
         // `op_state` is a plain Rust-side table; no V8 access, no guard.

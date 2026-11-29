@@ -111,6 +111,16 @@ impl FrameRealm {
             }).unwrap_or((true, false));
         let origin = if sandbox_opaque_origin { "null".to_string() } else { origin_of(url) };
         let same_origin = origin != "null" && origin == parent.page_origin();
+        let parent_origin = if parent_frame_id == 0 {
+            parent.page_origin()
+        } else {
+            realms.borrow().by_frame_id(parent_frame_id).map(|state| {
+                let state = state.borrow();
+                state.inherited_origin.clone()
+                    .unwrap_or_else(|| origin_of(&state.url))
+            }).unwrap_or_else(|| "null".to_string())
+        };
+        let same_parent = origin != "null" && origin == parent_origin;
         if same_origin {
             parent.share_security_token_with_realm(&context);
         }
@@ -156,6 +166,9 @@ impl FrameRealm {
         // `contentDocument` is the initialized one.
         if same_origin {
             parent.publish_realm_objects(&realm.context, frame_id);
+        }
+        if same_origin {
+            parent.publish_parent_objects(frame_id, parent_frame_id, &realm.context, same_parent);
         }
         Some(realm)
     }
@@ -1717,6 +1730,74 @@ mod tests {
             parent.evaluate("[parent === window, top === window]").unwrap(),
             serde_json::json!([true, true]),
         );
+    }
+
+    /// A same-origin child reaches the real parent window. Treating it like a
+    /// cross-origin frame makes `parent.document` throw even though the two
+    /// documents share an origin.
+    #[test]
+    fn a_same_origin_frame_reads_its_parent_window() {
+        let mut parent = page(
+            "https://parent.example/",
+            "<html><head><title>Parent page</title></head><body></body></html>",
+        );
+        let frame = FrameRealm::new(
+            &mut parent,
+            1,
+            0,
+            "https://parent.example/child",
+            "<html><body></body></html>",
+        )
+        .expect("frame realm");
+        assert_eq!(
+            frame
+                .evaluate(
+                    &mut parent,
+                    "(() => { try { return [parent.document.title, parent.navigator.userAgent === navigator.userAgent, top === parent]; } catch (e) { return [e.name + ': ' + e.message]; } })()",
+                )
+                .unwrap(),
+            serde_json::json!(["Parent page", true, true]),
+            "a same-origin frame must see the real parent window"
+        );
+    }
+
+    /// A nested same-origin frame sees its direct parent and the top page as
+    /// their real windows, not the remote stand-in used for cross-origin
+    /// ancestors.
+    #[test]
+    fn a_nested_same_origin_frame_reads_its_direct_parent_and_top() {
+        let mut parent = page(
+            "https://parent.example/",
+            "<html><head><title>Parent page</title></head><body></body></html>",
+        );
+        let frame = FrameRealm::new(
+            &mut parent,
+            1,
+            0,
+            "https://parent.example/child",
+            "<html><head><title>Child frame</title></head><body></body></html>",
+        )
+        .expect("frame realm");
+        let nested = FrameRealm::new(
+            &mut parent,
+            2,
+            1,
+            "https://parent.example/grandchild",
+            "<html><body></body></html>",
+        )
+        .expect("nested frame realm");
+
+        assert_eq!(
+            nested
+                .evaluate(
+                    &mut parent,
+                    "(() => { try { return [parent.document.title, top.document.title, parent !== top]; } catch (e) { return [e.name + ': ' + e.message]; } })()",
+                )
+                .unwrap(),
+            serde_json::json!(["Child frame", "Parent page", true]),
+            "a nested frame must resolve its direct parent and the top page separately"
+        );
+        assert_eq!(frame.evaluate(&mut parent, "document.title").unwrap(), serde_json::json!("Child frame"));
     }
 
     /// Script can post in a synchronous loop while the host only drains between
