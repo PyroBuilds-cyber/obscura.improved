@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use obscura_net::{CookieJar, ObscuraHttpClient};
-use rcgen::{BasicConstraints, CertificateParams, CustomExtension, DnType, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, CustomExtension, DnType, DnValue, IsCa, KeyPair};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use url::Url;
@@ -118,7 +118,33 @@ enum Aia {
     ImpostorIntermediate,
     /// The impostor intermediate bundled with the untrusted self-signed root.
     ImpostorChain,
+    /// A self-signed root whose subject is UTF8String but issuer is
+    /// PrintableString: raw DER differs, canonical X.509 names do not.
+    EncodingVariantChain,
     NotFound,
+}
+
+/// Two certificates sharing one key. The issuer name is PrintableString and
+/// the subject name is UTF8String, so `root` is signed by its own public key
+/// but its two Name encodings differ byte-for-byte.
+fn encoding_variant_root() -> (rcgen::Certificate, KeyPair) {
+    let key = KeyPair::generate().unwrap();
+    let mut issuer_params = CertificateParams::new(Vec::new()).unwrap();
+    issuer_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    issuer_params.distinguished_name.push(
+        DnType::CommonName,
+        DnValue::PrintableString("Untrusted Root".try_into().unwrap()),
+    );
+    let issuer = issuer_params.self_signed(&key).unwrap();
+
+    let mut subject_params = CertificateParams::new(Vec::new()).unwrap();
+    subject_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    subject_params.distinguished_name.push(
+        DnType::CommonName,
+        DnValue::Utf8String("Untrusted Root".to_string()),
+    );
+    let root = subject_params.signed_by(&key, &issuer, &key).unwrap();
+    (root, key)
 }
 
 /// Root (trusted through SSL_CERT_FILE) -> intermediate -> leaf for 127.0.0.1.
@@ -147,6 +173,15 @@ async fn fixture(aia: Aia) -> Fixture {
         }
         Aia::ImpostorChain => {
             let (untrusted, untrusted_key) = ca("Untrusted Root", None);
+            let mut params = CertificateParams::new(Vec::new()).unwrap();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            params.distinguished_name.push(DnType::CommonName, "AIA Test Intermediate");
+            let fake = params.signed_by(&inter_key, &untrusted, &untrusted_key).unwrap();
+            let body = format!("{}{}", fake.pem(), untrusted.pem()).into_bytes();
+            serve_aia(body, "200 OK").await
+        }
+        Aia::EncodingVariantChain => {
+            let (untrusted, untrusted_key) = encoding_variant_root();
             let mut params = CertificateParams::new(Vec::new()).unwrap();
             params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
             params.distinguished_name.push(DnType::CommonName, "AIA Test Intermediate");
@@ -203,6 +238,16 @@ async fn default_client_rejects_a_self_signed_root_from_aia() {
 }
 
 #[tokio::test]
+async fn default_client_rejects_a_root_with_mixed_name_encodings() {
+    let f = fixture(Aia::EncodingVariantChain).await;
+    assert!(
+        default_client().fetch(&url(&f)).await.is_err(),
+        "a self-signed root with differently encoded names must not become a trust anchor"
+    );
+    assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn default_client_fails_when_the_aia_url_has_no_certificate() {
     let f = fixture(Aia::NotFound).await;
     assert!(default_client().fetch(&url(&f)).await.is_err());
@@ -252,6 +297,16 @@ mod stealth {
         assert!(
             client().fetch(&url(&f)).await.is_err(),
             "a self-signed root delivered by AIA must not become a trust anchor"
+        );
+        assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stealth_client_rejects_a_root_with_mixed_name_encodings() {
+        let f = fixture(Aia::EncodingVariantChain).await;
+        assert!(
+            client().fetch(&url(&f)).await.is_err(),
+            "a self-signed root with differently encoded names must not become a trust anchor"
         );
         assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
     }

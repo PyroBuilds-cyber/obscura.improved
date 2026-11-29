@@ -208,8 +208,89 @@ fn pem_blocks(text: &[u8]) -> Vec<Vec<u8>> {
     blocks
 }
 
+/// Compare X.509 names after canonicalising their string values. Raw DER is
+/// not enough: BoringSSL treats the same name encoded as PrintableString and
+/// UTF8String as equal, so a self-signed root could otherwise slip through the
+/// AIA filter and become a trust anchor. Fail closed when a name cannot be
+/// parsed: refusing to cache a possibly self-issued certificate only costs an
+/// AIA retry.
 fn is_self_issued(parts: &CertParts<'_>) -> bool {
-    parts.subject == parts.issuer
+    match (canonical_name(parts.subject), canonical_name(parts.issuer)) {
+        (Some(subject), Some(issuer)) => subject == issuer,
+        _ => true,
+    }
+}
+
+/// Canonical form of a Name's contents: RDN order preserved, values in each
+/// SET sorted, and every DirectoryString converted to normalised UTF-8.
+fn canonical_name(name: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    for (tag, rdn) in children(name) {
+        if tag != 0x31 {
+            return None;
+        }
+        let mut values = Vec::new();
+        for (atv_tag, atv) in children(rdn) {
+            if atv_tag != 0x30 {
+                return None;
+            }
+            let mut fields = children(atv);
+            let (0x06, oid) = fields.next()? else { return None };
+            let (value_tag, value) = fields.next()?;
+            if fields.next().is_some() {
+                return None;
+            }
+            let value = canonical_name_value(value_tag, value)?;
+            let mut item = Vec::with_capacity(oid.len() + value.len() + 1);
+            item.extend_from_slice(oid);
+            item.push(0);
+            item.extend_from_slice(&value);
+            values.push(item);
+        }
+        // An RDN is a SET, so attribute order is not significant.
+        values.sort();
+        out.push(0x31);
+        for value in values {
+            out.push(0);
+            out.extend_from_slice(&value);
+        }
+    }
+    Some(out)
+}
+
+/// Decode and normalise an X.509 attribute value. The supported string types
+/// are the DirectoryString alternatives plus the legacy IA5, Teletex and
+/// Universal forms seen in real certificates.
+fn canonical_name_value(tag: u8, value: &[u8]) -> Option<Vec<u8>> {
+    let text = match tag {
+        0x0C | 0x12 | 0x13 | 0x16 | 0x1A => std::str::from_utf8(value).ok()?.to_owned(),
+        // T.61 is close enough to Latin-1 for the ASCII names used here.
+        0x14 => value.iter().map(|&byte| byte as char).collect(),
+        0x1E => {
+            if value.len() % 2 != 0 {
+                return None;
+            }
+            let units: Vec<u16> = value
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect();
+            String::from_utf16(&units).ok()?
+        }
+        0x1C => {
+            if value.len() % 4 != 0 {
+                return None;
+            }
+            let mut text = String::new();
+            for bytes in value.chunks_exact(4) {
+                let code = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                text.push(char::from_u32(code)?);
+            }
+            text
+        }
+        _ => return None,
+    };
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(collapsed.to_lowercase().into_bytes())
 }
 
 /// Index of the topmost certificate reachable from `chain[0]` by following
@@ -564,6 +645,34 @@ mod tests {
         }
         out.extend_from_slice(content);
         out
+    }
+
+    /// Name contents with a single CN attribute encoded using `tag`.
+    fn cn_name(tag: u8, value: &[u8]) -> Vec<u8> {
+        let oid_cn = [0x55, 0x04, 0x03];
+        let atv = der(0x30, &[der(0x06, &oid_cn), der(tag, value)].concat());
+        der(0x31, &atv)
+    }
+
+    #[test]
+    fn self_issued_names_ignore_string_encodings() {
+        let utf8 = cn_name(0x0C, b" Test  Root ");
+        let printable = cn_name(0x13, b"test root");
+        let bmp_value: Vec<u8> = "Test Root".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let bmp = cn_name(0x1E, &bmp_value);
+        assert_eq!(canonical_name(&utf8), canonical_name(&printable));
+        assert_eq!(canonical_name(&utf8), canonical_name(&bmp));
+        assert!(is_self_issued(&CertParts {
+            issuer: &printable,
+            subject: &utf8,
+            extensions: &[],
+        }));
+        let other = cn_name(0x0C, b"Other Root");
+        assert!(!is_self_issued(&CertParts {
+            issuer: &other,
+            subject: &utf8,
+            extensions: &[],
+        }));
     }
 
     /// AIA extension value with one caIssuers entry per URL.
