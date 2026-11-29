@@ -5,7 +5,7 @@ Ordered by user-visible impact and ability to verify on this host.
 1. **Refresh `ISSUE-AUDIT.md`.** Update the counts, the deferred table and the
    five rows changed in this pass. This is a documentation correction, not a
    behavior change.
-2. **CDP scheduling / page lease batch (#1242 #1433 #1515).** #921 is fixed;
+2. **CDP scheduling / page lease batch (#1242 #1433).** #921 and #1515 are fixed;
    live GitHub still showed a 7.9 s first evaluate and Wikipedia delayed other
    commands 5-16 s behind page tasks. A shared scheduler that regains control
    between page-task chains is the highest latency win. Treat page leases and

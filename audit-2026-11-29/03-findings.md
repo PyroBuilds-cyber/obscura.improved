@@ -70,7 +70,7 @@ cards live, while the default UA returned 0. `--dump original` is the plain-fetc
 alternative. A new CLI test asserts the override reaches the origin request. The
 browser shell itself still does not hydrate; that deeper path has no trace yet.
 
-### F-011: CDP command stalls are page-task time (#1242, #1433, #1515) (open)
+### F-011: CDP command stalls are page-task time (#1242, #1433) (open)
 
 Playwright 1.64.1 against `obscura serve` on `https://github.com` measured
 navigate 2.5 s, first `Runtime.evaluate` 7.9 s, then 403 ms and 2 ms. With
@@ -80,6 +80,8 @@ RSS from 90 MB to 431 MB on the first `boundingBox`, though later boxes are
 15-19 ms. `getByRole('heading', {level: 1})` now returns the heading on both a
 simple page and live French Wikipedia, so that part of #1433 no longer throws.
 The remaining work is a scheduler that regains control between page tasks.
+#1515 is fixed separately: `Page.navigate` without `waitUntil` now replies at
+commit (11 ms live against a 1.2 s blocking script) instead of after load.
 
 ## Open findings and limitations
 

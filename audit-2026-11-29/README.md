@@ -22,7 +22,7 @@ found, and what remains.
   resource warmup nor in the scripted image loader. The warmup bypass was
   exposed by the first version of the new page test and closed in `96a9c0b`.
 - The audit document itself is stale: it still says 77 fixed and 18 open.
-  The derived current state is 84 fixed, 12 open, 7 blocked, 0 inconclusive,
+  The derived current state is 85 fixed, 11 open, 7 blocked, 0 inconclusive,
   with #933 and #1216 only partially closed. #783, #993 and #1050 were verified
   by focused regressions and live checks, and #921 is fixed by the
   input-during-navigation change.
