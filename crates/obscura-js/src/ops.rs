@@ -6148,9 +6148,9 @@ mod tests {
 
     #[cfg(feature = "render")]
     use super::{
-        MAX_PENDING_STYLE_MUTATIONS, ensure_prepared_geometry, ensure_prepared_render,
-        node_is_connected, queue_retained_style_mutation, retained_style_mutation,
-        shadow_including_connected_nodes,
+        MAX_PENDING_STYLE_MUTATIONS, clamp_scroll_offset_for_geometry, ensure_prepared_geometry,
+        ensure_prepared_render, node_is_connected, queue_retained_style_mutation,
+        retained_style_mutation, shadow_including_connected_nodes,
     };
     #[cfg(feature = "render")]
     use obscura_dom::ShadowRootMode;
@@ -7243,6 +7243,35 @@ mod tests {
                 node: obscura_dom::tree::NodeId::new(5_000),
             },
         ));
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn non_positive_root_scroll_does_not_prepare_layout() {
+        let dom = parse_html(
+            r#"<html><body><div style="height:2000px">tall</div></body></html>"#,
+        );
+        let mut state = ObscuraState::new();
+        state.dom = Some(dom);
+        assert!(state.prepared_render.is_none());
+
+        assert_eq!(
+            clamp_scroll_offset_for_geometry(&mut state, (0.0, 0.0)),
+            (0.0, 0.0)
+        );
+        assert!(
+            state.prepared_render.is_none(),
+            "reading scrollY at the top must not prepare layout"
+        );
+
+        assert_eq!(
+            clamp_scroll_offset_for_geometry(&mut state, (-4.0, -12.0)),
+            (0.0, 0.0)
+        );
+        assert!(
+            state.prepared_render.is_none(),
+            "a negative scroll request must clamp without layout"
+        );
     }
 
     #[cfg(feature = "render")]
@@ -10247,6 +10276,21 @@ fn clamp_scroll_offset_for_consumer(
     requested: (f32, f32),
     geometry_only: bool,
 ) -> (f32, f32) {
+    // Root scrolling cannot go negative, so a non-positive request always
+    // clamps to (0,0). Return that before preparing layout: `window.scrollY`
+    // and the initial `scroll_offset()` query are common at page start, and
+    // building the full render cache just to read zero is prohibitive on a
+    // large document.
+    if requested.0 <= 0.0 && requested.1 <= 0.0 {
+        let clamped = (0.0, 0.0);
+        if state.scroll_offset != clamped {
+            state.scroll_offset = clamped;
+            state.activity_generation = state.activity_generation.wrapping_add(1);
+            state.scroll_generation = state.scroll_generation.wrapping_add(1);
+            state.resolved_scroll = None;
+        }
+        return state.scroll_offset;
+    }
     let prepared = if geometry_only {
         ensure_prepared_geometry(state)
     } else {

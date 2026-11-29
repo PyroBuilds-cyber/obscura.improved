@@ -24366,15 +24366,15 @@ mod tests {
             ("document.querySelector('base').setAttribute('href', 'relative/');", "http://example.com/deep/relative/"),
             ("document.querySelector('base').remove();", "http://example.com/deep/page"),
         ] {
-            rt.evaluate(&format!("(() => {{ {mutation} return document.body.scrollTop; }})()")).unwrap();
+            rt.evaluate(&format!("(() => {{ {mutation} return document.body.getBoundingClientRect().height; }})()")).unwrap();
             assert_eq!(rt.state.borrow().prepared_render.as_ref().unwrap().base_url(), Some(expected));
         }
         rt.set_url("http://example.com/other/page");
-        rt.evaluate("document.body.scrollTop").unwrap();
+        rt.evaluate("document.body.getBoundingClientRect().height").unwrap();
         assert_eq!(rt.state.borrow().prepared_render.as_ref().unwrap().base_url(), Some("http://example.com/other/page"));
         rt.set_dom(parse_html("<html><head><base href='/replacement/'></head><body></body></html>"));
         rt.run_page_init();
-        rt.evaluate("document.body.scrollTop").unwrap();
+        rt.evaluate("document.body.getBoundingClientRect().height").unwrap();
         assert_eq!(rt.state.borrow().prepared_render.as_ref().unwrap().base_url(), Some("http://example.com/replacement/"));
         // Embedders can mutate DomTree directly between JavaScript tasks,
         // without going through the JS mutation/activity counter.
@@ -24382,7 +24382,7 @@ mod tests {
             let base = dom.query_selector("base").unwrap().unwrap();
             dom.with_node_mut(base, |node| node.set_attribute("href", "/native/".into()));
         });
-        rt.evaluate("document.body.scrollTop").unwrap();
+        rt.evaluate("document.body.getBoundingClientRect().height").unwrap();
         assert_eq!(rt.state.borrow().prepared_render.as_ref().unwrap().base_url(), Some("http://example.com/native/"));
         rt.with_dom(|dom| {
             let base = dom.query_selector("base").unwrap().unwrap();
