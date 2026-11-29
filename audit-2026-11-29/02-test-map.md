@@ -4,8 +4,8 @@
 
 - 136 integration test files under `crates/*/tests/`, plus unit tests inside
   source modules and a generated JS bootstrap suite.
-- Workspace gate with the #933 text-run offsets: 3,022 tests run, 3,022
-  passed, 5 skipped, 0 failed in 224.2 s.
+- Workspace gate with the completed #933 offsets: 3,024 tests run, 3,024
+  passed, 5 skipped, 0 failed in 220.7 s.
 - The gate includes the 20,000-node `slot_element_has_own_brand_and_named_assignment`
   test, which is consistently slow (~188-200 s) but passes.
 
@@ -21,7 +21,7 @@ RUSTUP=/c/Users/Student/.cargo/bin/rustup.exe
 
 | Area | Command | Last result |
 |---|---|---|
-| Full workspace | `cargo nextest run --release --features render --no-fail-fast` | 3,022/3,022, 5 skipped |
+| Full workspace | `cargo nextest run --release --features render --no-fail-fast` | 3,024/3,024, 5 skipped |
 | Render/layout | `cargo nextest run --release -p obscura-render --features paint` | 777/777, 1 skipped |
 | Vertical-align shifts | `cargo nextest run --release -p obscura-render --features paint --test vertical_align_layout --test vertical_align_paint` | 3/3 |
 | CLI UA override | `cargo nextest run --release -p obscura-cli --features render --test fetch_user_agent` | 1/1 |

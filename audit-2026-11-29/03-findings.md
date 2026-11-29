@@ -38,12 +38,14 @@ inline-level boxes. Table cells still treat baseline as top. Commit `7290737`.
 `inline_images_default_to_baseline_alignment`, plus the existing
 `inline_atomic_vertical_align_controls_cross_axis_placement`.
 
-**Follow-up (`0c12052`):** text runs now shift for `sub`, `super`,
+**Follow-up (`0c12052`, `f83dc58`):** text runs shift for `sub`, `super`,
 `text-top`, `text-bottom`, pixel lengths and percentages, and the shifted
-run's vertical extent grows the line box. `vertical_align_layout` covers
-parsing and growth; `vertical_align_paint` checks the painted glyph rows.
-Atomic replaced elements still baseline-align for these values, and the
-parent strut descent is still missing, so #933 stays open.
+run's vertical extent grows the line box. Atomic replaced boxes now apply the
+same offsets from the shared baseline and reserve downward overflow, and a
+mixed text/atomic line reserves the parent strut descent. A live CLI probe
+matches Chromium for baseline, top, bottom, middle, sub, super, 10px, -10px
+and 50%; text-top/text-bottom differ by 1-2 px from the bundled font metrics.
+#933 is closed.
 
 ### F-008: #783 and #1050 were already fixed but unverified (verified)
 
@@ -115,9 +117,9 @@ parsing their own header.
 
 ### F-006: Issue ledger is stale (low)
 
-This pass now records 84 fixed, 12 open, 7 blocked and 0 inconclusive. #737,
-#783, #921, #993, #1038, #1050 and #1648 are closed; #933 and #1216 are
-partially closed. #1242 moved from INCONCLUSIVE to OPEN after a live GitHub
+This ledger now records 86 fixed, 10 open, 7 blocked and 0 inconclusive. #737,
+#783, #921, #933, #993, #1038, #1050 and #1648 are closed; #1216 is partially
+closed. #1242 moved from INCONCLUSIVE to OPEN after a live GitHub
 capture. Refresh the counts and deferred table before using them for planning.
 
 ### F-007: No live/soak evidence for several issues (blocker)

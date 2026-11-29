@@ -52,7 +52,14 @@ Remote `refs/heads/main` matched `96a9c0b` after the last push.
   `vertical_align_layout` 2/2 and `vertical_align_paint` 1/1.
 - Live CLI probe with a 20px/24px inline-block: plain 24px, super 32px, sub
   29px. Chrome reports 24px and 32px for the first two.
-- Still open: the same offsets on atomic images and the parent strut descent.
+- Follow-up `f83dc58`: atomic images now apply baseline, top, bottom, middle,
+  sub, super, text-top, text-bottom, 10px, -10px and 50%. Live 16px monospace
+  geometry for a 10px image beside a 40px image: `(30,40)`, `(0,40)`, `(30,40)`,
+  `(31,41)`, `(34,44)`, `(24,40)`, `(27,40)`, `(35,45)`, `(20,40)`, `(40,50)`,
+  `(21,40)` as `(top,row height)`. Chromium returns the same values except
+  text-top `(25,40)` and text-bottom `(34,44)`, which differ only because the
+  bundled font ascent/descent is 13/5 against Chromium's 15/4.
+- Focused render suite 779/779, 1 skipped; full gate 3,024/3,024, 5 skipped.
 
 ### #1648
 

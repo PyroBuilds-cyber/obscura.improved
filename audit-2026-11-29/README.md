@@ -12,20 +12,21 @@ found, and what remains.
 
 ## Headline
 
-- Nine audit items closed during this pass (six source fixes, plus three
+- Ten audit items closed during this pass (seven source fixes, plus three
   verified by focused regressions and live checks):
   `c9a35ae` (#737), `94c75b0` (#1216 default transport), `4ee78a5` (#1038),
-  `7290737` (#933 baseline half), `96a9c0b` (#1648).
-- The latest full workspace gate is green: 3,022 passed (1 slow), 5 skipped,
-  0 failed in 224.2 s after `0c12052`.
-- `0c12052` implements text-run `vertical-align` offsets and line-box growth;
-  atomic replaced-element offsets and strut metrics remain open.
+  `7290737`/`0c12052`/`f83dc58` (#933), `96a9c0b` (#1648).
+- The latest full workspace gate is green: 3,024 passed (1 slow), 5 skipped,
+  0 failed in 220.7 s after `f83dc58`.
+- `f83dc58` completes `vertical-align` for atomic replaced boxes and mixed
+  text/atomic lines; the issue's image table now matches Chromium apart from
+  1-2 px in the bundled font metrics for text-top/text-bottom.
 - New issue found by testing: CSP was enforced neither in the navigation
   resource warmup nor in the scripted image loader. The warmup bypass was
   exposed by the first version of the new page test and closed in `96a9c0b`.
 - The audit document itself is stale: it still says 77 fixed and 18 open.
-  The derived current state is 85 fixed, 11 open, 7 blocked, 0 inconclusive,
-  with #933 and #1216 only partially closed. #783, #993 and #1050 were verified
+  The derived current state is 86 fixed, 10 open, 7 blocked, 0 inconclusive,
+  with #1216 only partially closed. #783, #993 and #1050 were verified
   by focused regressions and live checks, and #921 is fixed by the
   input-during-navigation change.
 
