@@ -111,9 +111,13 @@ async fn serve_https(leaf: Vec<u8>, leaf_key: Vec<u8>) -> u16 {
 enum Aia {
     /// The real intermediate as DER.
     Intermediate,
+    /// The real intermediate plus the trusted root, as a PEM bundle.
+    IntermediateAndRoot,
     /// An intermediate with the real one's name and key, re-issued by a CA
     /// nobody trusts: it matches the leaf's issuer but cannot chain.
     ImpostorIntermediate,
+    /// The impostor intermediate bundled with the untrusted self-signed root.
+    ImpostorChain,
     NotFound,
 }
 
@@ -128,6 +132,10 @@ async fn fixture(aia: Aia) -> Fixture {
     let (inter, inter_key) = ca("AIA Test Intermediate", Some((&root, &root_key)));
     let (aia_url, aia_hits) = match aia {
         Aia::Intermediate => serve_aia(inter.der().to_vec(), "200 OK").await,
+        Aia::IntermediateAndRoot => {
+            let body = format!("{}{}", inter.pem(), root.pem()).into_bytes();
+            serve_aia(body, "200 OK").await
+        }
         Aia::NotFound => serve_aia(b"missing".to_vec(), "404 Not Found").await,
         Aia::ImpostorIntermediate => {
             let (untrusted, untrusted_key) = ca("Untrusted Root", None);
@@ -136,6 +144,15 @@ async fn fixture(aia: Aia) -> Fixture {
             params.distinguished_name.push(DnType::CommonName, "AIA Test Intermediate");
             let fake = params.signed_by(&inter_key, &untrusted, &untrusted_key).unwrap();
             serve_aia(fake.der().to_vec(), "200 OK").await
+        }
+        Aia::ImpostorChain => {
+            let (untrusted, untrusted_key) = ca("Untrusted Root", None);
+            let mut params = CertificateParams::new(Vec::new()).unwrap();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            params.distinguished_name.push(DnType::CommonName, "AIA Test Intermediate");
+            let fake = params.signed_by(&inter_key, &untrusted, &untrusted_key).unwrap();
+            let body = format!("{}{}", fake.pem(), untrusted.pem()).into_bytes();
+            serve_aia(body, "200 OK").await
         }
     };
 
@@ -164,6 +181,24 @@ async fn default_client_completes_an_incomplete_chain_via_aia() {
     assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
     // Cached: later connections reuse the intermediate without another fetch.
     client.fetch(&url(&f)).await.unwrap();
+    assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn default_client_accepts_a_bundle_that_includes_the_trusted_root() {
+    let f = fixture(Aia::IntermediateAndRoot).await;
+    let resp = default_client().fetch(&url(&f)).await.expect("a legitimate AIA bundle must still work");
+    assert_eq!((resp.status, resp.text().as_str()), (200, "incomplete chain ok"));
+    assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn default_client_rejects_a_self_signed_root_from_aia() {
+    let f = fixture(Aia::ImpostorChain).await;
+    assert!(
+        default_client().fetch(&url(&f)).await.is_err(),
+        "a self-signed root delivered by AIA must not become a trust anchor"
+    );
     assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
 }
 
@@ -200,6 +235,24 @@ mod stealth {
         assert_eq!((resp.status, resp.text().as_str()), (200, "incomplete chain ok"));
         assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
         client.fetch(&url(&f)).await.unwrap();
+        assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stealth_client_accepts_a_bundle_that_includes_the_trusted_root() {
+        let f = fixture(Aia::IntermediateAndRoot).await;
+        let resp = client().fetch(&url(&f)).await.expect("a legitimate AIA bundle must still work");
+        assert_eq!((resp.status, resp.text().as_str()), (200, "incomplete chain ok"));
+        assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stealth_client_rejects_a_self_signed_root_from_aia() {
+        let f = fixture(Aia::ImpostorChain).await;
+        assert!(
+            client().fetch(&url(&f)).await.is_err(),
+            "a self-signed root delivered by AIA must not become a trust anchor"
+        );
         assert_eq!(f.aia_hits.load(Ordering::SeqCst), 1);
     }
 

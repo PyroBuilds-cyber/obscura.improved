@@ -384,9 +384,12 @@ async fn fetch_url(url: &Url, allow_private: bool, proxy: Option<&str>) -> Optio
     Some(body)
 }
 
-/// Fetch the issuer of `chain`'s tip from its AIA URLs into the cache. Only a
-/// bundle that contains the tip's direct issuer is kept. Returns true when the
-/// cache gained certificates.
+/// Fetch the issuer of `chain`'s tip from its AIA URLs into the cache. Only the
+/// certificates that directly issued the tip and are not self-issued are kept.
+/// Self-issued certificates are excluded because the stealth client's wreq
+/// store treats a self-signed entry as a trust anchor, so caching one from AIA
+/// would let an active attacker add a root. Returns true when the cache gained
+/// certificates.
 pub(crate) async fn fetch_missing_issuer(
     chain: &[Vec<u8>],
     allow_private: bool,
@@ -406,12 +409,16 @@ pub(crate) async fn fetch_missing_issuer(
             Some(body) => parse_certificates(&body).into_iter().map(Arc::from).collect(),
             None => Vec::new(),
         };
-        let issues_tip = certs
-            .iter()
-            .any(|c| cert_parts(c).is_some_and(|p| p.subject == parts.issuer));
+        let issuers: Vec<Arc<[u8]>> = certs
+            .into_iter()
+            .filter(|c| {
+                cert_parts(c)
+                    .is_some_and(|p| p.subject == parts.issuer && !is_self_issued(&p))
+            })
+            .collect();
         let url = url.to_string();
-        if issues_tip {
-            cache().insert(url, Entry::Certs(certs));
+        if !issuers.is_empty() {
+            cache().insert(url, Entry::Certs(issuers));
             return true;
         }
         cache().insert(url, Entry::Failed(Instant::now()));

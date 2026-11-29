@@ -434,9 +434,9 @@ impl StealthHttpClient {
             }
         } else if !intermediates.is_empty() {
             // AIA-fetched intermediates (see aia.rs). A store REPLACES the
-            // bundled roots, so rebuild the same webpki set and add them. They
-            // are plain store entries, not trust anchors: BoringSSL still needs
-            // a chain to a self-signed root (no PARTIAL_CHAIN flag is set).
+            // bundled roots, so rebuild the same webpki set and add them. aia.rs
+            // never caches a self-issued certificate, so a fetched bundle cannot
+            // contribute a trust anchor.
             let mut store = wreq::tls::trust::CertStore::builder().add_der_certs(
                 webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|c| c.as_ref()),
             );
