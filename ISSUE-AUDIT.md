@@ -193,7 +193,7 @@ Command: `cargo nextest run --release --features render --no-fail-fast`.
 
 ## Deferred dispositions (2026-11-28)
 
-After closing #1327/#1329, #1655, #1333, #1580, #1682, #1662, #1696, #1663, #1667, the seven issues fixed in the latest batch (#643, #1084, #1124, #1153, #1406, #1222, #1528), #1540, #1155, and the 2026-11-29 pass (#737, #783, #921, #993, #1038, #1050, #1648, with #933 and #1216 partially closed), 12 audited issues remain `OPEN`. They are parked by area with the next concrete action; none is silently closed and no verdict was downgraded.
+After closing #1327/#1329, #1655, #1333, #1580, #1682, #1662, #1696, #1663, #1667, the seven issues fixed in the latest batch (#643, #1084, #1124, #1153, #1406, #1222, #1528), #1540, #1155, and the 2026-11-29 pass (#737, #783, #921, #993, #1038, #1050, #1515, #1648, with #933 and #1216 partially closed), 11 audited issues remain `OPEN`. They are parked by area with the next concrete action; none is silently closed and no verdict was downgraded.
 
 | Area | Issues | Why parked | Next action |
 |---|---|---|---|
