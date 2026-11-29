@@ -670,6 +670,17 @@ impl CdpContext {
         self.get_page(page_id)
     }
 
+    /// Resolve a session's page without starting its JS runtime. Setters that
+    /// only record page state must use this: `get_session_page_mut` resumes JS,
+    /// and on a new page that runtime is thrown away by the first navigation.
+    pub fn get_session_page_mut_without_js(&mut self, session_id: &Option<String>) -> Option<&mut Page> {
+        let page_id = match session_id {
+            Some(sid) => self.sessions.get(sid).cloned()?,
+            None => self.default_target.clone()?,
+        };
+        self.get_page_mut(&page_id)
+    }
+
     pub fn get_session_page_mut(&mut self, session_id: &Option<String>) -> Option<&mut Page> {
         // Lazily bring the target page's JS isolate live, but — unlike before —
         // do NOT suspend the other pages. Since #756 made N concurrently-live

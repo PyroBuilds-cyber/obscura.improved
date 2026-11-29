@@ -93,7 +93,7 @@ pub async fn handle(
                     _ => {}
                 }
             }
-            ctx.get_session_page_mut(session_id).ok_or("No page for session")?
+            ctx.get_session_page_mut_without_js(session_id).ok_or("No page for session")?
                 .set_media_preferences(reduce, dark);
             Ok(json!({}))
         }
@@ -215,6 +215,43 @@ pub async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn media_emulation_on_a_new_page_does_not_build_a_runtime() {
+        let mut ctx = CdpContext::new();
+        let id = ctx.create_page();
+        let session = Some("new-page-media-session".to_string());
+        ctx.sessions.insert(session.clone().unwrap(), id);
+        assert!(!ctx.get_session_page(&session).unwrap().has_js());
+
+        handle(
+            "setEmulatedMedia",
+            &json!({"features": [
+                {"name": "prefers-color-scheme", "value": "dark"},
+                {"name": "prefers-reduced-motion", "value": "reduce"}
+            ]}),
+            &mut ctx,
+            &session,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !ctx.get_session_page(&session).unwrap().has_js(),
+            "setting media preferences must not build a runtime for a blank page"
+        );
+
+        let page = ctx.get_session_page_mut(&session).unwrap();
+        page.navigate("data:text/html,<body>probe</body>")
+            .await
+            .unwrap();
+        assert_eq!(
+            page.evaluate(
+                "return [matchMedia('(prefers-color-scheme:dark)').matches, matchMedia('(prefers-reduced-motion:reduce)').matches];"
+            ),
+            json!([true, true]),
+            "the stored preferences must reach the first runtime"
+        );
+    }
 
     #[tokio::test]
     async fn color_scheme_override_persists_and_resets_without_partial_invalid_updates() {
