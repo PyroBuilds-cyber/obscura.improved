@@ -43,6 +43,28 @@ Remote `refs/heads/main` matched `96a9c0b` after the last push.
 - Full JS suite: 975/975 (before the later CSP additions).
 - Existing `page_websocket_target` still passes.
 
+### #683
+
+- Exact issue URL through MCP `browser_navigate`:
+  `https://www.wftv.com/news/local/daytona-beach-officer-joel-llinas-fired-after-viral-handcuffing-video/...`
+  returned in 1.8 s on `https://www.wftv.com/unavailable-location/` with
+  "This website is unavailable in your location." Page scripts still logged
+  Osano and Amazon ads errors, but the call did not hang.
+- `Page::within_navigation_deadline` bounds a navigation at 30 s;
+  `fetch_script_timeout` covers a hung script at that deadline.
+- Not re-tested: a background tab that spins after the navigation completes.
+
+### #1242 and #1433
+
+- Local 4,000-node page with repeated forced layout: successive evaluate
+  round trips 5, 178, 1, 1, 1, 197, 1, 1 ms. Stalls line up with page layout
+  tasks on the same thread; spaced 500 ms calls were all 1 ms.
+- Local 20,000-node page: `$eval` 70 ms, `getByRole` 128 ms,
+  `locator.boundingBox` 1.2 s on first call and 47-48 ms on repeats.
+  RSS went from 80 MB to 482 MB during the first box query, stayed near
+  485 MB across three calls, and did not grow per call.
+- No code change; both issues remain open.
+
 ### #807
 
 - Playwright 1.64.1 `connectOverCDP` against the release `serve` binary.
@@ -106,4 +128,5 @@ Remote `refs/heads/main` matched `96a9c0b` after the last push.
 - `obscura-benchmark` obstacle course: repository not present.
 - Stealth build and stealth TLS tests: host lacks NASM/CMake.
 - Long-running `serve` RSS soak (#783): not yet run.
-- Live ad-heavy and Cloudflare fixtures (#683, #993): no fixture supplied.
+- Cloudflare challenge fixtures: none supplied. The live ad-heavy #683 URL is
+  covered above, and #993's UA override was checked separately.

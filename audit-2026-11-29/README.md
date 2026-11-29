@@ -12,11 +12,11 @@ found, and what remains.
 
 ## Headline
 
-- Ten audit items closed or verified during this pass:
+- Eleven audit items closed or verified during this pass:
   `c9a35ae` (#737), `94c75b0` (#1216 default transport; stealth half still
   open), `4ee78a5` (#1038), `7290737`/`0c12052`/`f83dc58` (#933),
-  `96a9c0b` (#1648), `afb2b33` (#807 box model), plus #783, #921, #993 and
-  #1050 verified by focused regressions and live checks.
+  `96a9c0b` (#1648), `afb2b33` (#807 box model), plus #683, #783, #921, #993
+  and #1050 verified by focused regressions and live checks.
 - The latest full workspace gate is green: 3,026 passed (1 slow), 5 skipped,
   0 failed in 225.9 s after `afb2b33`.
 - `f83dc58` completes `vertical-align` for atomic replaced boxes and mixed
@@ -28,7 +28,7 @@ found, and what remains.
   resource warmup nor in the scripted image loader. The warmup bypass was
   exposed by the first version of the new page test and closed in `96a9c0b`.
 - The audit document itself is stale: it still says 77 fixed and 18 open.
-  The derived current state is 87 fixed, 9 open, 7 blocked, 0 inconclusive,
+  The derived current state is 88 fixed, 8 open, 7 blocked, 0 inconclusive,
   with #1216 only partially closed. #783, #993 and #1050 were verified
   by focused regressions and live checks, and #921 is fixed by the
   input-during-navigation change.

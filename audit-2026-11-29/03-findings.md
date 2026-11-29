@@ -134,12 +134,13 @@ parsing their own header.
 
 ### F-006: Issue ledger is stale (low)
 
-This ledger now records 87 fixed, 9 open, 7 blocked and 0 inconclusive. #737,
-#783, #807, #921, #933, #993, #1038, #1050 and #1648 are closed; #1216 is
-partially closed. #1242 moved from INCONCLUSIVE to OPEN after a live GitHub
+This ledger now records 88 fixed, 8 open, 7 blocked and 0 inconclusive. #683,
+#737, #783, #807, #921, #933, #993, #1038, #1050 and #1648 are closed; #1216
+is partially closed. #1242 moved from INCONCLUSIVE to OPEN after a live GitHub
 capture. Refresh the counts and deferred table before using them for planning.
 
-### F-007: No live/soak evidence for several issues (blocker)
+### F-007: No live/soak evidence for the stealth issues (blocker)
 
-#683 and #993 need the reporters' pages or fixtures. #783 needs a long-running
-`serve` soak with RSS sampling. Local unit coverage cannot substitute.
+#571, #977, #1216, #1355 and #1399 need the stealth build, which this host
+cannot compile. #783's multi-hour `serve` soak with RSS sampling was not run;
+its exact TCP-reset regression passes.
