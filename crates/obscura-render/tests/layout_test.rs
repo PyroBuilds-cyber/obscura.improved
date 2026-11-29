@@ -510,6 +510,29 @@ fn closed_html_dialogs_use_a_ua_display_rule_below_author_styles() {
 }
 
 #[test]
+fn flex_dialog_with_nested_column_content_keeps_its_intrinsic_height() {
+    let tree = parse_html(
+        r#"<!doctype html><style>
+            html,body{margin:0}
+            dialog{display:flex;flex-direction:column;width:800px;padding:0;border:0;margin:0}
+            #modal{display:flex;flex-direction:column;min-height:0}
+            #card{display:flex;flex-direction:column}
+            p{margin:0;font:16px/20px sans-serif}
+        </style><dialog open id=dialog><div id=modal><div id=card><p id=text>Hello world</p></div></div></dialog>"#,
+    );
+    let layout = layout_dom(&tree, (1000.0, 800.0));
+    let rect = |name| layout.rects[&tree.get_element_by_id(name).unwrap()];
+    let dialog = rect("dialog");
+    let modal = rect("modal");
+    let card = rect("card");
+    let text = rect("text");
+    assert!(dialog.height >= 20.0, "dialog collapsed: {dialog:?}");
+    assert!(modal.height >= 20.0, "nested modal collapsed: {modal:?}");
+    assert!(card.width > 100.0, "nested card collapsed horizontally: {card:?}");
+    assert!(text.height >= 20.0, "text collapsed: {text:?}");
+}
+
+#[test]
 fn table_rowspans_are_clipped_to_the_originating_row_group() {
     let tree = parse_html(
         r#"

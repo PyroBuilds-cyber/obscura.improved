@@ -15,13 +15,14 @@ Ordered by user-visible impact and ability to verify on this host.
 4. **Vertical-align completion (#933).** Add per-run offsets in the text engine
    for `sub`, `super`, `text-top`, `text-bottom`, lengths and percentages, and
    account for the line strut in ascent/descent. Use the existing issue probe
-   and a Chrome geometry comparison.
+   and a Chrome geometry comparison. This is the only remaining layout item
+   from the original #933/#1050 pair.
 5. **CSP follow-up.** Parse child-frame policies, emit
    `securitypolicyviolation`, support report-only, and enforce at least
    `script-src`/`style-src` before calling CSP complete.
-6. **Soak #783.** Run `obscura serve` with a local fixture for at least 30
-   minutes, sample RSS every few seconds, and compare navigation counts. Only
-   then decide whether the session-end GC work is sufficient.
+6. **Soak #783 follow-up.** The exact busy-page TCP-reset trigger is covered by
+   a passing regression and #783 is closed. A multi-hour RSS soak was still not
+   run; use one if a new idle-CPU report appears.
 7. **Stealth host pass.** On a NASM/CMake host, build `--features stealth` and
    repeat the AIA, header-order and TLS-fingerprint checks. Do not claim these
    paths from the default build.

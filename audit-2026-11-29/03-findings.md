@@ -38,6 +38,19 @@ inline-level boxes. Table cells still treat baseline as top. Commit `7290737`.
 `inline_images_default_to_baseline_alignment`, plus the existing
 `inline_atomic_vertical_align_controls_cross_axis_placement`.
 
+### F-008: #783 and #1050 were already fixed but unverified (verified)
+
+**#783:** the reported trigger is a CDP client that resets TCP without a close
+frame while its page runs a continuous rAF loop. `busy_page_tcp_resets_release_every_connection`
+creates eight busy pages, sends RSTs and verifies every connection slot is
+released; it passes in 0.66 s. No new source change was needed in this pass.
+
+**#1050:** the representative open flex `<dialog>` with nested column flex
+containers and text now keeps positive height and width.
+`flex_dialog_with_nested_column_content_keeps_its_intrinsic_height` passes; the
+full render suite is 774/774. The reporter's authenticated LinkedIn modal was
+not available, so this is the reported shape, not a live LinkedIn capture.
+
 ## Open findings and limitations
 
 ### F-003: Stealth build unverified (blocker)
