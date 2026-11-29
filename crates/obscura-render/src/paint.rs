@@ -2238,12 +2238,19 @@ impl PreparedRender {
         out.insert(
             "vertical-align",
             match style.vertical_align {
-                Some(crate::VerticalAlign::Baseline) | None => "baseline",
-                Some(crate::VerticalAlign::Top) => "top",
-                Some(crate::VerticalAlign::Middle) => "middle",
-                Some(crate::VerticalAlign::Bottom) => "bottom",
-            }
-            .to_string(),
+                Some(crate::VerticalAlign::Baseline) | None => "baseline".to_string(),
+                Some(crate::VerticalAlign::Top) => "top".to_string(),
+                Some(crate::VerticalAlign::Middle) => "middle".to_string(),
+                Some(crate::VerticalAlign::Bottom) => "bottom".to_string(),
+                Some(crate::VerticalAlign::Sub) => "sub".to_string(),
+                Some(crate::VerticalAlign::Super) => "super".to_string(),
+                Some(crate::VerticalAlign::TextTop) => "text-top".to_string(),
+                Some(crate::VerticalAlign::TextBottom) => "text-bottom".to_string(),
+                Some(crate::VerticalAlign::Length(pixels)) => format!("{pixels}px"),
+                Some(crate::VerticalAlign::Percent(fraction)) => {
+                    format!("{}%", fraction * 100.0)
+                }
+            },
         );
         out.insert(
             "text-transform",

@@ -10582,6 +10582,17 @@ fn build_any(
             // The initial value is `baseline`; atomic inline boxes share the
             // line's baseline instead of sticking to its top edge.
             Some(crate::VerticalAlign::Baseline) | None => Some(taffy::AlignSelf::BASELINE),
+            // Text-run offsets are applied to shaped glyphs, not to the
+            // atomic box's cross-axis alignment. Keep the box on the shared
+            // baseline instead of falling back to top alignment.
+            Some(
+                crate::VerticalAlign::Sub
+                | crate::VerticalAlign::Super
+                | crate::VerticalAlign::TextTop
+                | crate::VerticalAlign::TextBottom
+                | crate::VerticalAlign::Length(_)
+                | crate::VerticalAlign::Percent(_),
+            ) => Some(taffy::AlignSelf::BASELINE),
         }
     });
     let needs_outer = styles.get(&id).is_some_and(|style| {

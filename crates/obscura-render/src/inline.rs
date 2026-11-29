@@ -689,6 +689,54 @@ fn fitted_font_box_metrics(font_size: f32, metrics: FaceMetrics) -> (f32, f32) {
     )
 }
 
+/// Baseline displacement for a text run. Positive values raise the run. The
+/// sub/super offsets match Chrome's font-relative offsets closely enough for
+/// line-box and screenshot parity; `text-top`/`text-bottom` use the parent
+/// and child font boxes, not the child's own line-height.
+fn vertical_align_shift(
+    align: Option<crate::VerticalAlign>,
+    font_size: f32,
+    line_height: f32,
+    metrics: FaceMetrics,
+    parent_font_size: f32,
+    parent_line_height: f32,
+    parent_metrics: FaceMetrics,
+) -> f32 {
+    match align {
+        Some(crate::VerticalAlign::Sub) => -0.25 * font_size,
+        Some(crate::VerticalAlign::Super) => 0.375 * font_size,
+        Some(crate::VerticalAlign::Length(pixels)) => pixels,
+        Some(crate::VerticalAlign::Percent(fraction)) => fraction * line_height,
+        Some(crate::VerticalAlign::TextTop) => {
+            let (child_ascent, child_descent) = fitted_font_box_metrics(font_size, metrics);
+            let (parent_ascent, parent_descent) =
+                fitted_font_box_metrics(parent_font_size, parent_metrics);
+            let child_top = (line_height - child_ascent - child_descent).max(0.0) / 2.0
+                + child_ascent;
+            let parent_top = (parent_line_height - parent_ascent - parent_descent).max(0.0) / 2.0
+                + parent_ascent;
+            parent_top - child_top
+        }
+        Some(crate::VerticalAlign::TextBottom) => {
+            let (child_ascent, child_descent) = fitted_font_box_metrics(font_size, metrics);
+            let (parent_ascent, parent_descent) =
+                fitted_font_box_metrics(parent_font_size, parent_metrics);
+            let child_bottom = (line_height - child_ascent - child_descent).max(0.0) / 2.0
+                + child_descent;
+            let parent_bottom = (parent_line_height - parent_ascent - parent_descent).max(0.0) / 2.0
+                + parent_descent;
+            child_bottom - parent_bottom
+        }
+        Some(
+            crate::VerticalAlign::Baseline
+            | crate::VerticalAlign::Top
+            | crate::VerticalAlign::Middle
+            | crate::VerticalAlign::Bottom,
+        )
+        | None => 0.0,
+    }
+}
+
 fn font_metrics(
     db: &cosmic_text::fontdb::Database,
     id: cosmic_text::fontdb::ID,
@@ -798,6 +846,11 @@ pub struct InlineItem {
     /// omits the final empty run for a trailing newline, while CSS still gives
     /// a break-only or consecutive-break line the parent's used line-height.
     forced_min_height: f32,
+    /// Extra block-size reserved by text runs whose `vertical-align` shifts
+    /// them away from the baseline (`sub`, `super`, lengths, percentages and
+    /// `text-top`/`text-bottom`). The glyphs themselves are offset at paint
+    /// time; this keeps an auto-sized inline-block from clipping them.
+    vertical_extent: f32,
     /// Content-box top-left in viewport coordinates, set by `finalize`.
     origin: (f32, f32),
     /// Ancestor `overflow: hidden` clip, set by `finalize`.
@@ -897,6 +950,8 @@ struct OwnerTextRange {
     owner: NodeId,
     start: usize,
     end: usize,
+    /// Positive values raise this run above the parent baseline.
+    vertical_shift: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -925,6 +980,7 @@ struct InlineOwnerBox {
     end_edge: InlineEdge,
     start_event: usize,
     end_event: usize,
+    vertical_shift: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -942,6 +998,8 @@ struct ActiveInlineOwner {
     start_edge: InlineEdge,
     end_edge: InlineEdge,
     start_event: usize,
+    vertical_shift: f32,
+    cumulative_shift: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2105,6 +2163,11 @@ impl TextEngine {
         let source_buffer = (!matches!(text_indent, Dimension::Px(value) if value == 0.0)
             || !boundary_events.is_empty())
         .then(|| buffer.clone());
+        let vertical_extent = owner_boxes.iter().fold(0.0f32, |extent, owner| {
+            let up = owner.vertical_shift.max(0.0);
+            let down = (-owner.vertical_shift).max(0.0);
+            extent.max(up + down)
+        });
         self.items.push(InlineItem {
             buffer,
             layout_wrap,
@@ -2116,6 +2179,7 @@ impl TextEngine {
             balance_wrap: base.text_wrap_style == Some(crate::TextWrapStyle::Balance),
             align,
             forced_min_height,
+            vertical_extent,
             origin: (0.0, 0.0),
             clip: None,
             clip_fills,
@@ -2172,7 +2236,7 @@ impl TextEngine {
                 height
             } else {
                 height.max(item.forced_min_height)
-            },
+            } + item.vertical_extent,
         );
         if item.measured.len() == 16 {
             item.measured.remove(0);
@@ -2214,7 +2278,7 @@ impl TextEngine {
             );
             height = height.max(run.line_top + run.line_height);
         }
-        (width, height.max(item.forced_min_height))
+        (width, height.max(item.forced_min_height) + item.vertical_extent)
     }
 
     /// Register a replaced element's intrinsic size as a taffy measure
@@ -2501,7 +2565,7 @@ impl TextEngine {
                     };
                     let x = item.origin.0 + first_line_offset + alignment_shift + raw_left;
                     let width = (raw_right - raw_left).max(0.0);
-                    let baseline_y = item.origin.1 + run.line_y;
+                    let baseline_y = item.origin.1 + run.line_y - owner.vertical_shift;
                     if let Some(existing) = out.iter_mut().find(|fragment| {
                         fragment.owner == owner.owner
                             && fragment.item_index == item_index
@@ -2601,10 +2665,11 @@ impl TextEngine {
                     marker.line_index == line_index && glyph.x + indent + glyph.w > marker.content_end)
                 { continue; }
                 let relative = glyph_relative_offset(&item.relative_owner_ranges, start, glyph.start, glyph.end);
+                let shift = glyph_vertical_align_shift(item, start, glyph.start, glyph.end);
                 let dx = item.origin.0 + indent + relative.0
                     + line_edge_alignment_shift(item, line_start, end)
                     + line_advance_before_text(item, start + glyph.start, line_start, end);
-                let dy = item.origin.1 + relative.1;
+                let dy = item.origin.1 + relative.1 - shift;
                 let left = dx + glyph.x;
                 let top = dy + run.line_top;
                 let distance = (x - x.clamp(left, left + glyph.w)).powi(2)
@@ -2654,12 +2719,13 @@ impl TextEngine {
                 continue;
             };
             let relative = glyph_relative_offset(&item.relative_owner_ranges, start, glyph.start, glyph.end);
+            let shift = glyph_vertical_align_shift(item, start, glyph.start, glyph.end);
             let indent = if line_index == 0 { item.first_line_offset } else { 0.0 };
             return Some(Rect {
                 x: item.origin.0 + run_cursor_x(&run, byte) + indent + relative.0
                     + line_edge_alignment_shift(item, line_start, line_end)
                     + line_advance_before_text(item, start + glyph.start, line_start, line_end),
-                y: item.origin.1 + run.line_y + relative.1 - ascent,
+                y: item.origin.1 + run.line_y + relative.1 - shift - ascent,
                 width: 0.0,
                 height: ascent + descent,
             });
@@ -2866,11 +2932,12 @@ impl Collector {
                 owner: owner.owner,
                 start,
                 end: self.text_len,
+                vertical_shift: owner.vertical_shift,
             });
         }
     }
 
-    fn begin_owner(&mut self, owner: NodeId, style: &LayoutStyle) {
+    fn begin_owner(&mut self, owner: NodeId, style: &LayoutStyle, vertical_shift: f32) {
         let start_edge = InlineEdge {
             margin: style.margin.left,
             border: style.border.left,
@@ -2888,12 +2955,19 @@ impl Collector {
             is_start: true,
             edge: start_edge,
         });
+        let cumulative_shift = self
+            .owners
+            .last()
+            .map_or(0.0, |parent| parent.cumulative_shift)
+            + vertical_shift;
         self.owners.push(ActiveInlineOwner {
             owner,
             start: self.text_len,
             start_edge,
             end_edge,
             start_event,
+            vertical_shift,
+            cumulative_shift,
         });
     }
 
@@ -2915,6 +2989,7 @@ impl Collector {
             end_edge: active.end_edge,
             start_event: active.start_event,
             end_event,
+            vertical_shift: active.cumulative_shift,
         });
     }
 }
@@ -3078,9 +3153,6 @@ fn collect_node_spans(
             }
             let owns_inline_fragment = style
                 .is_some_and(|style| style.ignores_used_box_sizes() && !style.display_contents);
-            if owns_inline_fragment {
-                c.begin_owner(cid, style.expect("inline owner style"));
-            }
             let own_clip_fill = style.and_then(clip_text_fill).map(|fill| {
                 let index = c.clip_fills.len();
                 c.clip_fills.push(fill);
@@ -3158,6 +3230,18 @@ fn collect_node_spans(
                 family: font.family,
                 clip_fill,
             };
+            if owns_inline_fragment {
+                let shift = vertical_align_shift(
+                    style.and_then(|style| style.vertical_align),
+                    child.font_size,
+                    child.line_height,
+                    child.font_metrics,
+                    ctx.font_size,
+                    ctx.line_height,
+                    ctx.font_metrics,
+                );
+                c.begin_owner(cid, style.expect("inline owner style"), shift);
+            }
             collect_spans(tree, cid, styles, child, out, c, loaded_families);
             if owns_inline_fragment {
                 c.end_owner(cid);
@@ -3421,6 +3505,26 @@ fn glyph_relative_offset(
         .rev()
         .find(|range| range.start < end && range.end > start)
         .map_or((0.0, 0.0), |range| range.offset)
+}
+
+/// Sum the baseline shifts of every inline owner containing this glyph. The
+/// owner stack is nested, so a `<sup><sub>` run compounds both displacements.
+fn glyph_vertical_align_shift(
+    item: &InlineItem,
+    line_start: usize,
+    glyph_start: usize,
+    glyph_end: usize,
+) -> f32 {
+    if item.owner_ranges.is_empty() {
+        return 0.0;
+    }
+    let start = line_start.saturating_add(glyph_start);
+    let end = line_start.saturating_add(glyph_end);
+    item.owner_ranges
+        .iter()
+        .filter(|range| range.start < end && range.end > start)
+        .map(|range| range.vertical_shift)
+        .sum()
 }
 
 fn used_text_indent(value: Dimension, width: Option<f32>) -> f32 {
@@ -4047,6 +4151,12 @@ fn inline_item_may_intersect_surface(
             relative_bottom = relative_bottom.max(range.offset.1);
         }
     }
+    for range in &item.owner_ranges {
+        if range.vertical_shift.is_finite() {
+            relative_top = relative_top.min(-range.vertical_shift);
+            relative_bottom = relative_bottom.max(-range.vertical_shift);
+        }
+    }
     let origin_y = item.origin.1 + offset.1;
     let visual_top = origin_y + line_top + relative_top - ink_guard;
     let visual_bottom = origin_y + line_bottom + relative_bottom + ink_guard;
@@ -4199,6 +4309,12 @@ impl TextEngine {
                     g.start,
                     g.end,
                 );
+                relative.1 -= glyph_vertical_align_shift(
+                    item,
+                    line_source_start,
+                    g.start,
+                    g.end,
+                );
                 relative.0 += inline_alignment
                     + line_advance_before_text(
                         item,
@@ -4301,6 +4417,12 @@ impl TextEngine {
                 }
                 let mut relative = glyph_relative_offset(
                     &item.relative_owner_ranges,
+                    line_source_start,
+                    glyph.start,
+                    glyph.end,
+                );
+                relative.1 -= glyph_vertical_align_shift(
+                    item,
                     line_source_start,
                     glyph.start,
                     glyph.end,

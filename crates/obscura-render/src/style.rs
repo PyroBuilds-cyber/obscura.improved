@@ -160,9 +160,15 @@ pub fn ua_style(tag: &str) -> LayoutStyle {
         style.underline = Some(true); // UA default: links are underlined
     } else if tag == "small" || tag == "sub" || tag == "sup" {
         // Chrome's UA sheet uses `font-size: smaller`, which is 5/6 of the
-        // inherited size (13.333px from a 16px parent).
+        // inherited size (13.333px from a 16px parent). `sub` and `sup` also
+        // carry the UA `vertical-align` that raises or lowers the run.
         style.font_size = None;
         style.font_size_raw = Some(crate::Dimension::Em(5.0 / 6.0));
+        if tag == "sub" {
+            style.vertical_align = Some(crate::VerticalAlign::Sub);
+        } else if tag == "sup" {
+            style.vertical_align = Some(crate::VerticalAlign::Super);
+        }
     } else if tag == "big" {
         // `font-size: larger`, 1.2 times the inherited size.
         style.font_size = None;
@@ -1778,13 +1784,27 @@ fn apply_value(style: &mut LayoutStyle, name: &str, value: &str) {
             };
         }
         "vertical-align" => {
-            style.vertical_align = match value.trim().to_ascii_lowercase().as_str() {
+            let token = value.trim().to_ascii_lowercase();
+            style.vertical_align = match token.as_str() {
                 "baseline" => Some(crate::VerticalAlign::Baseline),
-                "top" | "text-top" => Some(crate::VerticalAlign::Top),
+                "top" => Some(crate::VerticalAlign::Top),
                 "middle" => Some(crate::VerticalAlign::Middle),
-                "bottom" | "text-bottom" => Some(crate::VerticalAlign::Bottom),
-                // sub/super/lengths are text-level; leave the cell default.
-                _ => style.vertical_align,
+                "bottom" => Some(crate::VerticalAlign::Bottom),
+                "sub" => Some(crate::VerticalAlign::Sub),
+                "super" => Some(crate::VerticalAlign::Super),
+                "text-top" => Some(crate::VerticalAlign::TextTop),
+                "text-bottom" => Some(crate::VerticalAlign::TextBottom),
+                _ if token.ends_with('%') => token[..token.len() - 1]
+                    .parse::<f32>()
+                    .ok()
+                    .map(|percent| crate::VerticalAlign::Percent(percent / 100.0))
+                    .or(style.vertical_align),
+                _ => token
+                    .strip_suffix("px")
+                    .and_then(|pixels| pixels.parse::<f32>().ok())
+                    .or_else(|| (token == "0").then_some(0.0))
+                    .map(crate::VerticalAlign::Length)
+                    .or(style.vertical_align),
             };
         }
         "list-style-type" => {
