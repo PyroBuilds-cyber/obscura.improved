@@ -7,8 +7,8 @@ Derived from the 2026-11-28 audit plus the fixes in this pass.
 | State | Count |
 |---|---|
 | Audited issues | 155 |
-| Fixed/implemented | 83 |
-| Still open | 12 |
+| Fixed/implemented | 84 |
+| Still open | 11 |
 | Blocked | 7 |
 | Inconclusive | 1 |
 | Unrecognised as defects | 52 |
@@ -25,15 +25,16 @@ Derived from the 2026-11-28 audit plus the fixes in this pass.
 | #1050 | verified | Flex dialog with nested column content keeps positive intrinsic height and width |
 | #783 | verified | Busy page with TCP reset releases every CDP connection slot |
 | #921 | `c35519f` | Input commands answer immediately during a JS-triggered navigation |
+| #993 | verified | UA override returns Craigslist's server-rendered results |
 
-## Open (12)
+## Open (11)
 
 | Area | Issues | Next concrete action |
 |---|---|---|
 | CDP scheduling and target model | #543 #1433 #1515 | Add a shared target registry and prioritize CDP commands over queued page work; then revisit page leases and execution isolation |
 | CDP live reporter surface | #807 | Needs the reporter's exact SPA fixture |
 | Renderer conformance | #933 | Implement sub/super/length vertical offsets and strut metrics |
-| Reliability/performance | #683 #993 | Live ad-heavy and CL fixtures |
+| Reliability/performance | #683 | Live ad-heavy fixture |
 | Stealth/TLS | #571 #977 #1216 #1355 #1399 | Build on a NASM/CMake host; add the AIA hook to the wreq client |
 
 ## Blocked (7)

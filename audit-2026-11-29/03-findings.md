@@ -61,6 +61,15 @@ V8; input for another target still waits for the load. On a live 1.5 s document,
 keyUp fell from 1,511 ms to 2 ms and mouseReleased answered in 2 ms. Two focused
 regressions cover both paths.
 
+### F-010: Craigslist shell hydration (#993) has a supported UA override (verified)
+
+Craigslist returns a JS shell to the default browser UA and full server-rendered
+results to a non-browser UA. The existing `--user-agent` flag resolves the
+reported failure: `--user-agent 'curl/8.0'` returned 63 `.cl-search-result`
+cards live, while the default UA returned 0. `--dump original` is the plain-fetch
+alternative. A new CLI test asserts the override reaches the origin request. The
+browser shell itself still does not hydrate; that deeper path has no trace yet.
+
 ## Open findings and limitations
 
 ### F-003: Stealth build unverified (blocker)

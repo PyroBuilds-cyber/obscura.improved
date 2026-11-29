@@ -12,8 +12,8 @@ found, and what remains.
 
 ## Headline
 
-- Eight audit items closed during this pass (six source fixes, plus two
-  verified by focused regressions):
+- Nine audit items closed during this pass (six source fixes, plus three
+  verified by focused regressions and live checks):
   `c9a35ae` (#737), `94c75b0` (#1216 default transport), `4ee78a5` (#1038),
   `7290737` (#933 baseline half), `96a9c0b` (#1648).
 - The post-CSP full workspace gate is green: 3,014 passed (1 slow), 5 skipped,
@@ -22,9 +22,10 @@ found, and what remains.
   resource warmup nor in the scripted image loader. The warmup bypass was
   exposed by the first version of the new page test and closed in `96a9c0b`.
 - The audit document itself is stale: it still says 77 fixed and 18 open.
-  The derived current state is 83 fixed, 12 open, 7 blocked, 1 inconclusive,
-  with #933 and #1216 only partially closed. #783 and #1050 were verified by
-  focused regressions, and #921 is fixed by the input-during-navigation change.
+  The derived current state is 84 fixed, 11 open, 7 blocked, 1 inconclusive,
+  with #933 and #1216 only partially closed. #783, #993 and #1050 were verified
+  by focused regressions and live checks, and #921 is fixed by the
+  input-during-navigation change.
 
 ## Contents
 

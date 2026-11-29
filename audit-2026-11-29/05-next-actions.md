@@ -23,7 +23,9 @@ Ordered by user-visible impact and ability to verify on this host.
    `script-src`/`style-src` before calling CSP complete.
 6. **Soak #783 follow-up.** The exact busy-page TCP-reset trigger is covered by
    a passing regression and #783 is closed. A multi-hour RSS soak was still not
-   run; use one if a new idle-CPU report appears.
+   run; use one if a new idle-CPU report appears. #993 now has a supported UA
+   override and a passing origin-header test; its browser-shell hydration path
+   is still unimplemented and should only be revisited with a fresh V8 trace.
 7. **Stealth host pass.** On a NASM/CMake host, build `--features stealth` and
    repeat the AIA, header-order and TLS-fingerprint checks. Do not claim these
    paths from the default build.
