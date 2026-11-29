@@ -633,7 +633,7 @@ pub async fn send_with_aia(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcgen::{BasicConstraints, CertificateParams, CustomExtension, IsCa, KeyPair};
+    use rcgen::{BasicConstraints, CertificateParams, CustomExtension, DnType, DnValue, IsCa, KeyPair};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn der(tag: u8, content: &[u8]) -> Vec<u8> {
@@ -670,6 +670,41 @@ mod tests {
         let other = cn_name(0x0C, b"Other Root");
         assert!(!is_self_issued(&CertParts {
             issuer: &other,
+            subject: &utf8,
+            extensions: &[],
+        }));
+    }
+
+    #[test]
+    fn self_issued_detects_a_real_mixed_encoding_certificate() {
+        let key = KeyPair::generate().unwrap();
+        let mut issuer_params = CertificateParams::new(Vec::new()).unwrap();
+        issuer_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        issuer_params.distinguished_name.push(
+            DnType::CommonName,
+            DnValue::PrintableString("Untrusted Root".try_into().unwrap()),
+        );
+        let issuer = issuer_params.self_signed(&key).unwrap();
+
+        let mut subject_params = CertificateParams::new(Vec::new()).unwrap();
+        subject_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        subject_params.distinguished_name.push(
+            DnType::CommonName,
+            DnValue::Utf8String("Untrusted Root".to_string()),
+        );
+        let root = subject_params.signed_by(&key, &issuer, &key).unwrap();
+        let parts = cert_parts(root.der()).unwrap();
+
+        assert_ne!(parts.subject, parts.issuer, "the fixture must differ in raw DER");
+        assert!(is_self_issued(&parts), "canonical names must detect the self-issued root");
+    }
+
+    #[test]
+    fn self_issued_fails_closed_on_an_unparseable_name() {
+        let utf8 = cn_name(0x0C, b"Root");
+        let invalid = cn_name(0x0C, &[0xFF]);
+        assert!(is_self_issued(&CertParts {
+            issuer: &invalid,
             subject: &utf8,
             extensions: &[],
         }));
