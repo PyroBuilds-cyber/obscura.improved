@@ -1,0 +1,81 @@
+# Live log
+
+## Environment
+
+- Host: Windows, Git Bash.
+- Default Rust target `x86_64-pc-windows-gnullvm` cannot link:
+  `linker 'x86_64-w64-mingw32-clang' not found`.
+- All builds use `stable-x86_64-pc-windows-msvc`.
+- Stealth cannot build: BoringSSL needs NASM/CMake.
+
+## Commits pushed in this pass
+
+| Commit | Subject |
+|---|---|
+| `c9a35ae` | Wrap overflowing inline-block rows inside their container |
+| `94c75b0` | Fetch missing TLS intermediates from AIA caIssuers |
+| `4ee78a5` | Implement the page WebSocket client transport |
+| `7290737` | Align atomic inline boxes on their baseline |
+| `96a9c0b` | Enforce CSP img-src for image subresources |
+
+Remote `refs/heads/main` matched `96a9c0b` after the last push.
+
+## Checks observed
+
+### #737
+
+- Focused render suite: 771/771 with `--features paint`.
+- The new table regression
+  `overflowing_inline_block_list_wraps_inside_its_container` passes.
+
+### #1216
+
+- `obscura-net` suite: 185/185.
+- AIA fixtures: 3/3.
+- Live `https://incomplete-chain.badssl.com/`:
+  `./target/release/obscura.exe fetch ... --dump text` exited 0 and rendered
+  text.
+- Stealth hook not built.
+
+### #1038
+
+- WebSocket integration subset: 13/13.
+- Full JS suite: 975/975 (before the later CSP additions).
+- Existing `page_websocket_target` still passes.
+
+### #933
+
+- Render suite: 773/773, 1 skipped.
+- New tests for inline-flex atoms and real `<img>` baseline alignment.
+
+### #1648
+
+- CSP parser: 5/5.
+- Browser suite: 229/229.
+- JS suite: 980/980.
+- New page tests: blocked image never reaches the HTTP sink; same-origin image
+  still loads; navigation reads the response header.
+
+### Full gate and build
+
+- Full gate at `4ee78a5`: 3,004 run, 3,004 passed, 5 skipped, 0 failed, 212 s.
+- Post-CSP full gate at `96a9c0b`: 3,014 run, 3,014 passed (1 slow),
+  5 skipped, 0 failed, exit 0 in 224.6 s. The slow test is the existing
+  20,000-node slot-brand test at 200.2 s.
+- Exact release build at `96a9c0b`:
+  `cargo build --release -p obscura-cli --bins --features render` exited 0 in
+  2m59. The binary reports `obscura 0.1.0-dev+96a9c0b`.
+- CLI smoke at `96a9c0b`: public `example.com` fetch exited 0 with the expected
+  title and text. An unpermitted `http://127.0.0.1:1/` fetch exited 1 with the
+  SSRF guard message. `serve -p 9333` answered `/json/version` (Chrome 145,
+  protocol 1.3) and `/json/list` (one about:blank page).
+- AIA live check at `96a9c0b`: the first `incomplete-chain.badssl.com` attempt
+  hit a transient TCP connect timeout. `curl` returned HTTP 200 immediately
+  afterward, and the Obscura retry loaded the page and rendered its text.
+
+### Not run
+
+- `obscura-benchmark` obstacle course: repository not present.
+- Stealth build and stealth TLS tests: host lacks NASM/CMake.
+- Long-running `serve` RSS soak (#783): not yet run.
+- Live ad-heavy and Cloudflare fixtures (#683, #993): no fixture supplied.

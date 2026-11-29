@@ -1,0 +1,74 @@
+# Findings
+
+## Fixed during this pass
+
+### F-001: CSP image warmup bypass (high)
+
+**Found by:** the first page-level CSP test. With `img-src 'none'`, the image
+still reached the local HTTP server.
+
+**Cause:** `Page::render_resource_candidates` built the navigation warmup list
+from DOM and CSS candidates and checked only URL blocklists and the
+private-network policy. It did not consult the document's CSP. The scripted
+image loader had a check, but the warmup path did not.
+
+**Fix:** `crates/obscura-browser/src/page.rs` now calls
+`ObscuraJsRuntime::image_csp_allows` for each candidate before it is marked
+loadable. Rejected candidates are seeded as missing instead of fetched.
+Commit `96a9c0b`.
+
+**Tests:** `csp_img_src_blocks_renderer_image_requests`,
+`csp_img_src_allows_same_origin_images`,
+`navigation_reads_the_content_security_policy_header`, plus five parser tests.
+
+### F-002: Atomic inline boxes ignored their baseline (medium)
+
+**Found by:** reading the `vertical-align` path and probing the issue #933
+fixture.
+
+**Cause:** `baseline` was parsed as `top`, and omitted `vertical-align` left
+`None`, which mapped to flex-start. A 10px image and a 40px image therefore
+shared a top edge instead of a baseline.
+
+**Fix:** added `VerticalAlign::Baseline`, preserved it in computed style, and
+mapped both it and the initial value to Taffy baseline alignment for
+inline-level boxes. Table cells still treat baseline as top. Commit `7290737`.
+
+**Tests:** `inline_atomic_boxes_default_to_baseline_alignment`,
+`inline_images_default_to_baseline_alignment`, plus the existing
+`inline_atomic_vertical_align_controls_cross_axis_placement`.
+
+## Open findings and limitations
+
+### F-003: Stealth build unverified (blocker)
+
+#571, #977, #1355, #1399 and the stealth half of #1216 need a host with
+NASM/CMake. The default transport is fixed and live-tested; the wreq hook is
+not. Do not report the stealth path as working.
+
+### F-004: Vertical-align is only partly implemented (medium)
+
+`sub`, `super`, `text-top`, `text-bottom`, lengths and percentages are still
+approximated or ignored for inline text. Pure text runs are shaped without a
+per-run vertical offset, so a `vertical-align: super` span still sits on the
+paragraph baseline. Atomic boxes now baseline-align, but the line strut and
+descender growth are not fully matched to Chrome.
+
+### F-005: CSP is image-only (medium)
+
+`img-src` and `default-src` fallback are enforced. `script-src`, `style-src`,
+`securitypolicyviolation` events, nonces/hashes and report-only policies are
+not. Child frame documents inherit the top document's policy rather than
+parsing their own header.
+
+### F-006: Issue ledger is stale (low)
+
+`ISSUE-AUDIT.md` still reports 77 fixed and 18 open. This pass closed #737,
+#1038 and #1648 and partially closed #933 and #1216, so the derived state is
+80 fixed, 15 open, 7 blocked and 1 inconclusive. Refresh the counts and the
+deferred table before using it for planning.
+
+### F-007: No live/soak evidence for several issues (blocker)
+
+#683 and #993 need the reporters' pages or fixtures. #783 needs a long-running
+`serve` soak with RSS sampling. Local unit coverage cannot substitute.
