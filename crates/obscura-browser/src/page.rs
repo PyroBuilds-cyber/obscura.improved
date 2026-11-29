@@ -454,6 +454,11 @@ pub struct Page {
     /// Set when a script watchdog fired inside the navigation boundary, so a
     /// frontend can report a timeout instead of a generic navigation error.
     script_execution_timed_out: bool,
+    /// Fires once when the next navigation has installed its new document,
+    /// before parser-blocking scripts run. CDP uses it to answer a
+    /// `Page.navigate` at commit the way Chrome does instead of holding the
+    /// reply until every script and the load event finish (#1515).
+    navigation_commit_tx: Option<tokio::sync::oneshot::Sender<()>>,
     /// Navigation history for Page.getNavigationHistory / navigateToHistoryEntry.
     /// Entries are URLs in visit order; `history_index` is the current position.
     /// Pushed on every successful navigation; truncated on goBack -> new nav.
@@ -1320,6 +1325,7 @@ impl Page {
             navigation_chain_limit: None,
             navigation_script_deadline: None,
             script_execution_timed_out: false,
+            navigation_commit_tx: None,
             history: Vec::new(),
             history_index: 0,
             document_history_start: 0,
@@ -1361,6 +1367,23 @@ impl Page {
 
     pub fn lazy_js(&self) -> bool {
         self.lazy_js
+    }
+
+    /// Ask to be notified when the next navigation commits its document,
+    /// before any parser-blocking script runs. The sender is consumed by the
+    /// first commit, so redirect chains still notify once for the final
+    /// document.
+    pub fn set_navigation_commit_notify(
+        &mut self,
+        tx: tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.navigation_commit_tx = Some(tx);
+    }
+
+    fn signal_navigation_commit(&mut self) {
+        if let Some(tx) = self.navigation_commit_tx.take() {
+            let _ = tx.send(());
+        }
     }
 
     /// Effective render intent. An explicit `OBSCURA_RENDER_INTENT` value wins
@@ -4198,6 +4221,7 @@ impl Page {
         if url.scheme() == "about" {
             self.navigate_blank();
             self.referrer = referrer.to_string();
+            self.signal_navigation_commit();
             self.init_js();
             // Preloads (Page.addScriptToEvaluateOnNewDocument, the
             // Runtime.addBinding shim) must run on about:blank too —
@@ -4335,6 +4359,7 @@ impl Page {
         let document_needs_js = Self::document_requires_js(&dom);
         let run_js = !self.lazy_js || document_needs_js;
         self.dom = Some(dom);
+        self.signal_navigation_commit();
         self.phase_mark("parse");
         if run_js {
             self.init_js();

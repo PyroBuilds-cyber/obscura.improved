@@ -2278,6 +2278,21 @@ async fn process_with_interception(
     let previous_lifecycle = page.lifecycle;
     let navigation_url = url_owned.clone();
     let navigation_method = nav_method.clone();
+    // Chrome answers `Page.navigate` when the new document commits, then
+    // streams lifecycle events while scripts continue. Puppeteer and
+    // Playwright send no `waitUntil` and wait on those events, so an early
+    // reply is what they expect (#1515). Explicit `waitUntil` callers keep
+    // the post-readiness reply.
+    let reply_at_commit = send_command_response
+        && req.method == "Page.navigate"
+        && req.params.get("waitUntil").is_none();
+    let commit_rx = if reply_at_commit {
+        let (commit_tx, commit_rx) = tokio::sync::oneshot::channel();
+        page.set_navigation_commit_notify(commit_tx);
+        Some(commit_rx)
+    } else {
+        None
+    };
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
     let mut cancel_tx = Some(cancel_tx);
     let (nav_done_tx, mut nav_done_rx) = mpsc::channel::<(obscura_browser::Page, Result<(), String>, bool)>(1);
@@ -2315,6 +2330,14 @@ async fn process_with_interception(
     let page_back: Option<obscura_browser::Page>;
     let cancelled: bool;
     let mut fetch_changed_pages = HashSet::new();
+    let mut commit_armed = commit_rx.is_some();
+    let mut commit_reply_sent = false;
+    let commit = async {
+        if let Some(rx) = commit_rx {
+            let _ = rx.await;
+        }
+    };
+    tokio::pin!(commit);
 
     // Issue #19 follow-up (PR #36 maintainer's fetch-intercept repro):
     // While the spawned nav task is executing V8 (potentially parked on
@@ -2340,6 +2363,18 @@ async fn process_with_interception(
         let has_irx = intercept_rx.is_some();
 
         tokio::select! {
+            _ = &mut commit, if commit_armed => {
+                commit_armed = false;
+                let response = crate::types::CdpResponse::success(
+                    req.id,
+                    json!({"frameId": frame_id, "loaderId": loader_id}),
+                    req.session_id.clone(),
+                );
+                if let Ok(json) = serde_json::to_string(&response) {
+                    let _ = reply_tx.send(json);
+                }
+                commit_reply_sent = true;
+            }
             Some((returned_page, result, was_cancelled)) = nav_done_rx.recv() => {
                 page_back = Some(returned_page);
                 navigate_result = result;
@@ -2529,7 +2564,7 @@ async fn process_with_interception(
         Err(e) => crate::types::CdpResponse::error(req.id, -32000, e, req.session_id.clone()),
     }};
 
-    if send_command_response {
+    if send_command_response && !commit_reply_sent {
         if let Ok(json) = serde_json::to_string(&response) {
             let _ = reply_tx.send(json);
         }
@@ -2967,7 +3002,7 @@ mod tests {
             }
         }
 
-        async fn open_page(&mut self, url: &str) -> String {
+        async fn new_session(&mut self) -> String {
             let create = self.send("Target.createTarget", None, json!({"url": "about:blank"}));
             let (created, _) = self.wait_for(create).await;
             let target = created["result"]["targetId"].as_str().unwrap().to_string();
@@ -2977,7 +3012,11 @@ mod tests {
                 json!({"targetId": target, "flatten": true}),
             );
             let (attached, _) = self.wait_for(attach).await;
-            let session = attached["result"]["sessionId"].as_str().unwrap().to_string();
+            attached["result"]["sessionId"].as_str().unwrap().to_string()
+        }
+
+        async fn open_page(&mut self, url: &str) -> String {
+            let session = self.new_session().await;
             let navigate = self.send(
                 "Page.navigate",
                 Some(&session),
@@ -3030,12 +3069,21 @@ mod tests {
                     let mut buffer = [0u8; 2048];
                     let read = socket.read(&mut buffer).await.unwrap_or(0);
                     let request = String::from_utf8_lossy(&buffer[..read]);
-                    if request.starts_with("GET /slow") {
-                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    }
-                    let body = "<html><body><form method=get action=/slow><input id=q name=q></form><a id=l href=/slow>go</a></body></html>";
+                    let (content_type, body) = if request.starts_with("GET /slow.js") {
+                        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                        ("application/javascript", "window.blockingLoaded = true;")
+                    } else {
+                        if request.starts_with("GET /slow") {
+                            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                        }
+                        ("text/html", if request.starts_with("GET /blocking") {
+                            "<html><body><h1 id=h>committed</h1><script src=/slow.js></script></body></html>"
+                        } else {
+                            "<html><body><form method=get action=/slow><input id=q name=q></form><a id=l href=/slow>go</a></body></html>"
+                        })
+                    };
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
                     let _ = socket.write_all(response.as_bytes()).await;
@@ -3043,6 +3091,32 @@ mod tests {
             }
         });
         format!("http://{address}/")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn page_navigate_without_wait_until_replies_at_commit_before_blocking_scripts() {
+        tokio::task::LocalSet::new().run_until(async {
+            let base = serve_slow_form().await;
+            let mut connection = InputTestConnection::start().await;
+            let session = connection.new_session().await;
+            let navigate = connection.send(
+                "Page.navigate",
+                Some(&session),
+                json!({"url": format!("{base}blocking")}),
+            );
+            let (reply, elapsed) = connection.wait_for(navigate).await;
+            assert!(reply["error"].is_null(), "navigate failed: {reply}");
+            assert!(
+                elapsed < std::time::Duration::from_millis(500),
+                "Page.navigate was held behind blocking scripts for {elapsed:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+            let title = connection.evaluate(&session, "document.getElementById('h').textContent").await;
+            assert_eq!(title.as_str(), Some("committed"));
+            let loaded = connection.evaluate(&session, "window.blockingLoaded === true").await;
+            assert_eq!(loaded.as_bool(), Some(true), "parser-blocking script did not finish");
+            connection.finish().await;
+        }).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
