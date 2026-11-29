@@ -2195,7 +2195,7 @@ function _retargetEventTarget(target, currentTarget) {
   let node = target;
   for (let depth = 0; node && depth < 64; depth++) {
     const root = node.getRootNode ? node.getRootNode() : null;
-    if (!(root instanceof ShadowRoot)) return node;
+    if (!(root instanceof _ShadowRoot)) return node;
     if (typeof Node !== 'undefined' && currentTarget instanceof Node
         && root.contains(currentTarget)) return node;
     node = root.host;
@@ -2226,10 +2226,10 @@ function _domEventDispatch(target, event, authorDispatch = false) {
   event.target = target;
   const path = [];
   let ancestor = target.parentNode || null;
-  let inShadowTree = target instanceof ShadowRoot;
+  let inShadowTree = target instanceof _ShadowRoot;
   while (ancestor) {
     path.push(ancestor);
-    if (ancestor instanceof ShadowRoot) {
+    if (ancestor instanceof _ShadowRoot) {
       inShadowTree = true;
       // Composed events cross the shadow boundary and continue at the host;
       // non-composed events stop at the root, as the DOM spec says.
@@ -2636,7 +2636,7 @@ function _nodeDocumentOf(node) {
   let root = node;
   for (let parent = root.parentNode; parent; parent = parent.parentNode) root = parent;
   if (root.nodeType === 9 && root._detached) return root;
-  if (root instanceof ShadowRoot && root.host) return _nodeDocumentOf(root.host);
+  if (root instanceof _ShadowRoot && root.host) return _nodeDocumentOf(root.host);
   return root._nodeDocument || globalThis.document;
 }
 function _stampNodeDocument(node, doc) {
@@ -2649,6 +2649,7 @@ function _createDetachedDocument(contentType, xml) {
   const nid = +_dom("create_document_fragment");
   const DocumentClass = xml ? _nativeXMLDocument : Document;
   const doc = new DocumentClass(nid);
+  if (!xml) Object.setPrototypeOf(doc, HTMLDocument.prototype);
   doc._detached = true;
   doc._contentType = contentType;
   _seedDetachedTreeState(doc);
@@ -2743,7 +2744,7 @@ function _ensureInsertionValidity(parent, node, child, method, replacing) {
   }
   const nodeType = node.nodeType;
   if ((nodeType !== 1 && nodeType !== 3 && nodeType !== 4 && nodeType !== 7
-      && nodeType !== 8 && nodeType !== 10 && nodeType !== 11) || node instanceof ShadowRoot) {
+      && nodeType !== 8 && nodeType !== 10 && nodeType !== 11) || node instanceof _ShadowRoot) {
     throw _mutationError(
       method,
       `Nodes of type '${node.nodeName}' may not be inserted inside nodes of type '${parent.nodeName}'.`,
@@ -2824,7 +2825,7 @@ function _convertNodesIntoNode(nodes, context) {
 function _preInsertConverted(parent, args, context, reference, method) {
   if (args.length === 1 && _isDomNode(args[0])) return _preInsertNode(parent, args[0], reference(), method);
   const parentType = parent.nodeType;
-  if (args.length > 1 && (parentType === 1 || parentType === 11) && !(parent instanceof ShadowRoot)) {
+  if (args.length > 1 && (parentType === 1 || parentType === 11) && !(parent instanceof _ShadowRoot)) {
     const nodes = _plainInsertionNodes(parent, args, context);
     const child = nodes && reference();
     if (nodes && (child === null || (!nodes.includes(child) && child.parentNode === parent))) {
@@ -3248,7 +3249,7 @@ class Node {
   }
   getRootNode(options) {
     const root = _wrap(+_dom("node_root", this._nid));
-    if (options?.composed && root instanceof ShadowRoot) {
+    if (options?.composed && root instanceof _ShadowRoot) {
       return root.host.getRootNode(options);
     }
     return root;
@@ -8230,7 +8231,10 @@ const _wrap = (function _wrap(nid) {
   if (t === 1) { const C = _elementClassFor(nid); n = new C(nid, _htmlInterfaceToken); }
   else if (t === 3) n = new Text(nid);
   else if (t === 8) n = new Comment(nid);
-  else if (t === 9) n = new Document(nid);
+  else if (t === 9) {
+    n = new Document(nid);
+    if (String(n.contentType).includes("text/html")) Object.setPrototypeOf(n, HTMLDocument.prototype);
+  }
   else if (t === 10) {
     n = new DocumentType(nid, _domParse("doctype_name", nid) ?? "", _domParse("doctype_public_id", nid) ?? "", "");
   }
@@ -11789,7 +11793,7 @@ globalThis.__notifyMutation = function(type, target_nid, addedNodes, removedNode
   });
 };
 
-globalThis.ShadowRoot = class ShadowRoot extends DocumentFragment {
+const _ShadowRoot = class ShadowRoot extends DocumentFragment {
   constructor(nid, host, options) {
     super(nid);
     this._host = host;
@@ -11806,7 +11810,7 @@ globalThis.ShadowRoot = class ShadowRoot extends DocumentFragment {
   get clonable() { return this._clonable; }
   get serializable() { return this._serializable; }
   _assertInsertable(node, operation) {
-    const createsComposedCycle = node instanceof ShadowRoot
+    const createsComposedCycle = node instanceof _ShadowRoot
       || node === this._host
       || !!(node?.contains && node.contains(this._host));
     if (createsComposedCycle) {
@@ -11848,6 +11852,7 @@ globalThis.ShadowRoot = class ShadowRoot extends DocumentFragment {
   setHTMLUnsafe(value) { this.innerHTML = String(value == null ? '' : value); }
   getHTML() { return this.innerHTML; }
 };
+globalThis.ShadowRoot = _ShadowRoot;
 // Constructible-stylesheet adoption, mirroring Document.adoptedStyleSheets.
 Object.defineProperty(globalThis.ShadowRoot.prototype, 'adoptedStyleSheets', {
   get() { return _adoptedStyleSheetsFor(this); },
@@ -12545,7 +12550,11 @@ globalThis.__obscura_setInputFiles = function(el, specs, validateOnly = false) {
   return true;
 };
 globalThis.Event = class Event {
-  constructor(t,o={}) { if (arguments.length < 1) throw new TypeError("Failed to construct 'Event': 1 argument required, but only 0 present."); this.type=String(t);this.bubbles=!!o.bubbles;this.cancelable=!!o.cancelable;this.composed=!!o.composed;this.defaultPrevented=false;this.target=null;this.currentTarget=null;this.eventPhase=0;this.timeStamp=performance.now();this._dispatching=false;this._propagationStopped=false;this._immediatePropagationStopped=false; }
+  constructor(t,o={}) { if (arguments.length < 1) throw new TypeError("Failed to construct 'Event': 1 argument required, but only 0 present."); this.type=String(t);this.bubbles=!!o.bubbles;this.cancelable=!!o.cancelable;this.composed=!!o.composed;this.defaultPrevented=false;this._target=null;this._currentTarget=null;this.eventPhase=0;this.timeStamp=performance.now();this._dispatching=false;this._propagationStopped=false;this._immediatePropagationStopped=false; }
+  get target() { return this._target ?? null; }
+  set target(value) { this._target = value; }
+  get currentTarget() { return this._currentTarget ?? null; }
+  set currentTarget(value) { this._currentTarget = value; }
   get isTrusted() { return _eventSetHas(__obscuraCore.ops.__obscura_eventTrust, this); }
   preventDefault() { if (this.cancelable) this.defaultPrevented=true; } stopPropagation(){ this._propagationStopped=true; } stopImmediatePropagation(){ this._propagationStopped=true; this._immediatePropagationStopped=true; }
   initEvent(type,bubbles,cancelable) {
@@ -12609,7 +12618,9 @@ globalThis.CustomEvent = class extends Event {
   }
 };
 globalThis.MouseEvent = class extends Event {
-  constructor(t,o={}) { super(t,o);this.view=o.view||null;this.detail=o.detail||0;this.screenX=o.screenX||0;this.screenY=o.screenY||0;this.clientX=o.clientX||0;this.clientY=o.clientY||0;this.ctrlKey=!!o.ctrlKey;this.altKey=!!o.altKey;this.shiftKey=!!o.shiftKey;this.metaKey=!!o.metaKey;this.button=o.button||0;this.buttons=o.buttons||0;this.relatedTarget=o.relatedTarget||null;this.movementX=o.movementX||0;this.movementY=o.movementY||0; }
+  constructor(t,o={}) { super(t,o);this.view=o.view||null;this.detail=o.detail||0;this.screenX=o.screenX||0;this.screenY=o.screenY||0;this.clientX=o.clientX||0;this.clientY=o.clientY||0;this.ctrlKey=!!o.ctrlKey;this.altKey=!!o.altKey;this.shiftKey=!!o.shiftKey;this.metaKey=!!o.metaKey;this.button=o.button||0;this.buttons=o.buttons||0;this._relatedTarget=o.relatedTarget||null;this.movementX=o.movementX||0;this.movementY=o.movementY||0; }
+  get relatedTarget() { return this._relatedTarget ?? null; }
+  set relatedTarget(value) { this._relatedTarget = value; }
   get pageX() { return this.clientX + (globalThis.scrollX || 0); }
   get pageY() { return this.clientY + (globalThis.scrollY || 0); }
   get x() { return this.clientX; }
@@ -12674,7 +12685,7 @@ globalThis.KeyboardEvent = class extends Event {
     this.metaKey=!!metaKey;
   }
 };
-globalThis.FocusEvent = class extends Event { constructor(t,o={}) { super(t,o);this.relatedTarget=o.relatedTarget||null; } };
+globalThis.FocusEvent = class extends Event { constructor(t,o={}) { super(t,o);this._relatedTarget=o.relatedTarget||null; } get relatedTarget() { return this._relatedTarget ?? null; } set relatedTarget(value) { this._relatedTarget = value; } };
 globalThis.InputEvent = class extends Event { constructor(t,o={}) { super(t,o);this.data=o.data||null;this.inputType=o.inputType||""; } };
 globalThis.ErrorEvent = class extends Event { constructor(t,o={}) { super(t,o);this.message=o.message||"";this.error=o.error||null; } };
 const _browserErrorEvent = globalThis.ErrorEvent;
@@ -15321,6 +15332,13 @@ globalThis.HTMLIFrameElement = class HTMLIFrameElement extends Element {
   get srcdoc() { return this.getAttribute('srcdoc') || ''; }
   set srcdoc(value) { this.setAttribute('srcdoc', value); }
 };
+// The iframe accessors live on Element.prototype for the shared implementation,
+// but feature detection reads their descriptors from HTMLIFrameElement.prototype
+// (LWR's originalDomApis does exactly this). Keep own descriptors there too.
+for (const name of ["contentDocument", "contentWindow"]) {
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, name);
+  if (descriptor) Object.defineProperty(globalThis.HTMLIFrameElement.prototype, name, descriptor);
+}
 globalThis.HTMLCanvasElement = Element;
 // HTMLVideoElement and HTMLAudioElement are defined above with canPlayType support.
 globalThis.HTMLScriptElement = Element;
@@ -15358,7 +15376,7 @@ function _slotDirectAssigned(slot) {
   const ids = _domParse("assigned_nodes", slot._nid);
   if (ids === null || ids === undefined) return null; // not an HTML slot in a shadow tree
   const root = slot.getRootNode();
-  if (root instanceof ShadowRoot && root.slotAssignment === 'manual') return [];
+  if (root instanceof _ShadowRoot && root.slotAssignment === 'manual') return [];
   return ids.map(_wrap).filter(Boolean);
 }
 function _slotFallbackChildren(slot) {
@@ -15382,6 +15400,26 @@ function _slotAssignedNodes(slot, flatten) {
     for (let i = inner.length - 1; i >= 0; i--) work.push(inner[i]);
   }
   return out;
+}
+function _assignedSlotFor(node) {
+  if (!node || (node.nodeType !== 1 && node.nodeType !== 3)) return null;
+  const parent = node.parentNode;
+  if (!parent || parent.nodeType !== 1) return null;
+  const root = _shadowRootForHost(parent, true);
+  if (!root || root.slotAssignment === 'manual') return null;
+  for (const slot of root.querySelectorAll('slot')) {
+    if (slot.localName !== 'slot') continue;
+    const assigned = _slotDirectAssigned(slot);
+    if (assigned && assigned.includes(node)) return slot;
+  }
+  return null;
+}
+for (const proto of [Element.prototype, Text.prototype]) {
+  Object.defineProperty(proto, 'assignedSlot', {
+    configurable: true,
+    enumerable: true,
+    get() { return _assignedSlotFor(this); },
+  });
 }
 globalThis.HTMLSlotElement = class HTMLSlotElement extends Element {
   get name() { return this.getAttribute('name') || ''; }
@@ -16055,6 +16093,9 @@ globalThis.DOMImplementation = DOMImplementation;
 globalThis.Node = Node;
 globalThis.Element = Element;
 globalThis.Document = Document;
+// HTMLDocument is the interface of a text/html Document, and Aura/LWC reads
+// it directly while bootstrapping. XML documents stay on XMLDocument.
+globalThis.HTMLDocument = class HTMLDocument extends Document {};
 // CSSStyleDeclaration is the type of element.style and getComputedStyle(); it is
 // pre-declared non-enumerable in _preHideInternals, but unlike the other WebIDL
 // interfaces it had no value assignment, leaving `window.CSSStyleDeclaration`
@@ -18474,7 +18515,7 @@ Element.prototype.attachShadow = function attachShadow(opts) {
   if (rootNid < 0) {
     throw new DOMException('Failed to execute attachShadow on Element: this element does not support attachShadow', 'NotSupportedError');
   }
-  const shadow = new ShadowRoot(rootNid, this, opts);
+  const shadow = new _ShadowRoot(rootNid, this, opts);
   _treeMutationEpoch++;
   shadow._treeDetachedExact = false;
   shadow._treeParent = null;
@@ -18495,8 +18536,8 @@ function _shadowRootForHost(host, includeClosed) {
   if (!includeClosed && parts[1] !== 'open') return null;
   const rootNid = +parts[0];
   let root = _cache.get(rootNid);
-  if (!(root instanceof ShadowRoot)) {
-    root = new ShadowRoot(rootNid, host, { mode: parts[1] });
+  if (!(root instanceof _ShadowRoot)) {
+    root = new _ShadowRoot(rootNid, host, { mode: parts[1] });
     _cache.set(rootNid, root);
   }
   return root;
@@ -20716,7 +20757,7 @@ if (typeof Document !== 'undefined' && !Document.prototype.importNode) {
   Document.prototype.importNode = function(node) {
     const deep = arguments[1];
     _requireNodeArgument(node, "importNode", 1, "Document");
-    if (node.nodeType === 9 || node instanceof ShadowRoot) {
+    if (node.nodeType === 9 || node instanceof _ShadowRoot) {
       throw new DOMException("Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported.", "NotSupportedError");
     }
     const clone = node.cloneNode(!!deep);
@@ -20735,7 +20776,7 @@ if (typeof Document !== 'undefined' && !Document.prototype.adoptNode) {
     if (node.nodeType === 9) {
       throw new DOMException("Failed to execute 'adoptNode' on 'Document': The node provided is a document, which may not be adopted.", "NotSupportedError");
     }
-    if (node instanceof ShadowRoot) {
+    if (node instanceof _ShadowRoot) {
       throw new DOMException("Failed to execute 'adoptNode' on 'Document': The node provided is a shadow root, which may not be adopted.", "HierarchyRequestError");
     }
     const parent = node.parentNode;
@@ -20773,7 +20814,7 @@ function _retargetHitToRoot(node, boundary) {
   for (let depth = 0; current && depth < 64; depth++) {
     const root = _hitElementRoot(current);
     if (root === boundary) return current;
-    if (!(root instanceof ShadowRoot)) return null;
+    if (!(root instanceof _ShadowRoot)) return null;
     current = root.host;
   }
   return null;
@@ -20788,8 +20829,8 @@ function _nativeHitElement(x, y) {
 // Synthetic fallback for builds without retained layout. querySelectorAll stays
 // inside one tree, so open shadow hosts are descended explicitly.
 function _syntheticHitElement(root, x, y) {
-  const rootElement = root instanceof ShadowRoot ? null : root.documentElement;
-  const bodyElement = root instanceof ShadowRoot ? null : root.body;
+  const rootElement = root instanceof _ShadowRoot ? null : root.documentElement;
+  const bodyElement = root instanceof _ShadowRoot ? null : root.body;
   var all = root.querySelectorAll('*');
   var best = null;
   for (var i = 0; i < all.length; i++) {
@@ -20890,7 +20931,7 @@ if (typeof Document !== 'undefined' && !Document.prototype.elementFromPoint) {
 }
 if (typeof ShadowRoot !== 'undefined' && !ShadowRoot.prototype.elementFromPoint) {
   ShadowRoot.prototype.elementFromPoint = function(x, y) {
-    if (!(this instanceof ShadowRoot)) throw new TypeError('Illegal invocation');
+    if (!(this instanceof _ShadowRoot)) throw new TypeError('Illegal invocation');
     if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) {
       return null;
     }
@@ -20997,13 +21038,13 @@ const _installCaretGeometry = (function _installCaretGeometry() {
     }
     const roots = shadowRoots === undefined ? [] : Array.from(shadowRoots);
     for (const root of roots) {
-      if (!(root instanceof ShadowRoot)) throw new TypeError('Expected a ShadowRoot');
+      if (!(root instanceof _ShadowRoot)) throw new TypeError('Expected a ShadowRoot');
     }
     const state = nativeCaret(this, x, y);
     if (!state) return null;
     let root = state.node.getRootNode();
-    while (root instanceof ShadowRoot && !roots.some(allowed => {
-      for (let current = allowed; current instanceof ShadowRoot; current = current.host.getRootNode()) {
+    while (root instanceof _ShadowRoot && !roots.some(allowed => {
+      for (let current = allowed; current instanceof _ShadowRoot; current = current.host.getRootNode()) {
         if (current === root) return true;
       }
       return false;
@@ -21102,7 +21143,9 @@ globalThis.__obscura_init = (function(skipFrames) {
   _installWasmStreamingFallback();
 
   const documentNid = +_dom("document_node_id");
+  const mainDocumentType = String(_domParse("document_content_type") || "text/html");
   const document = new Document(documentNid);
+  if (mainDocumentType.includes("text/html")) Object.setPrototypeOf(document, HTMLDocument.prototype);
   _document = document;
   // parentNode on <html> reaches the backing document node. Keep that wrapper
   // canonical so getRootNode(), isConnected, and identity comparisons return

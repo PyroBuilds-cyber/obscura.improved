@@ -9618,6 +9618,125 @@ mod tests {
     }
 
     #[test]
+    fn lwr_original_dom_api_accessors_are_prototype_own_properties() {
+        // LWR snapshots original DOM APIs by reading the descriptors off the
+        // interface prototypes. Keep the set it reads present and callable.
+        let mut rt = setup_runtime("<html><body></body></html>");
+        let result = rt
+            .evaluate(
+                r#"
+                (() => {
+                    const checks = [
+                        [Node, "firstChild", "get"], [Node, "lastChild", "get"],
+                        [Node, "textContent", "get"], [Node, "parentNode", "get"],
+                        [Node, "ownerDocument", "get"], [Node, "parentElement", "get"],
+                        [Node, "childNodes", "get"], [Node, "isConnected", "get"],
+                        [Element, "attachShadow", "value"],
+                        [Element, "childElementCount", "get"], [Element, "firstElementChild", "get"],
+                        [Element, "lastElementChild", "get"], [Element, "innerHTML", "get"],
+                        [Element, "outerHTML", "get"], [Element, "tagName", "get"],
+                        [Element, "children", "get"], [Element, "shadowRoot", "get"],
+                        [Element, "assignedSlot", "get"],
+                        [HTMLElement, "tabIndex", "get"], [HTMLElement, "style", "get"],
+                        [Document, "activeElement", "get"], [Document, "defaultView", "get"],
+                        [Document, "body", "get"],
+                        [HTMLIFrameElement, "contentWindow", "get"],
+                        [HTMLIFrameElement, "contentDocument", "get"],
+                        [Text, "assignedSlot", "get"],
+                        [Event, "target", "get"], [FocusEvent, "relatedTarget", "get"],
+                        [DocumentFragment, "children", "get"],
+                        [DOMException, "code", "get"], [ArrayBuffer, "byteLength", "get"],
+                    ];
+                    return checks.filter(([ctor, name, kind]) => {
+                        const descriptor = Object.getOwnPropertyDescriptor(ctor.prototype, name);
+                        return !descriptor || typeof descriptor[kind] !== "function";
+                    }).map(([ctor, name]) => ctor.name + "." + name);
+                })()
+                "#,
+            )
+            .unwrap();
+        assert_eq!(result, serde_json::json!([]));
+    }
+
+    #[test]
+    fn assigned_slot_is_a_prototype_accessor_with_the_assigned_slot() {
+        let mut rt = setup_runtime("<html><body><div id='host'></div></body></html>");
+        let result = rt
+            .evaluate(
+                r#"
+                (() => {
+                    const host = document.getElementById("host");
+                    const namedLight = document.createElement("span");
+                    namedLight.setAttribute("slot", "title");
+                    host.appendChild(namedLight);
+                    const defaultLight = document.createTextNode("light");
+                    host.appendChild(defaultLight);
+                    const root = host.attachShadow({ mode: "open" });
+                    root.innerHTML = '<slot name="title"></slot><slot></slot>';
+                    const namedSlot = root.children[0];
+                    const defaultSlot = root.children[1];
+                    const descriptor = Object.getOwnPropertyDescriptor(
+                        Element.prototype, "assignedSlot");
+                    return [typeof descriptor?.get,
+                        namedLight.assignedSlot === namedSlot,
+                        defaultLight.assignedSlot === defaultSlot,
+                        document.createElement("b").assignedSlot];
+                })()
+                "#,
+            )
+            .unwrap();
+        assert_eq!(result, serde_json::json!(["function", true, true, null]));
+    }
+
+    #[test]
+    fn iframe_interface_owns_content_document_and_window_accessors() {
+        let mut rt = setup_runtime("<html><body></body></html>");
+        let result = rt
+            .evaluate(
+                r#"
+                (() => {
+                    const documentDescriptor = Object.getOwnPropertyDescriptor(
+                        HTMLIFrameElement.prototype, "contentDocument");
+                    const windowDescriptor = Object.getOwnPropertyDescriptor(
+                        HTMLIFrameElement.prototype, "contentWindow");
+                    return [typeof documentDescriptor?.get, typeof windowDescriptor?.get,
+                        documentDescriptor?.get === Object.getOwnPropertyDescriptor(
+                            Element.prototype, "contentDocument").get];
+                })()
+                "#,
+            )
+            .unwrap();
+        assert_eq!(result, serde_json::json!(["function", "function", true]));
+    }
+
+    #[test]
+    fn shadowroot_global_replacement_does_not_break_attach_shadow() {
+        // Aura/LWC replaces window.ShadowRoot with an illegal-constructor stub
+        // after capturing the native interface. Internal shadow-root creation
+        // must keep using the original class, not that page-visible global.
+        let mut rt = setup_runtime("<html><body><div id='host'></div></body></html>");
+        let result = rt
+            .evaluate(
+                r#"
+                (() => {
+                    const NativeShadowRoot = ShadowRoot;
+                    globalThis.ShadowRoot = function ShadowRoot() {
+                        throw new TypeError("Illegal constructor");
+                    };
+                    const host = document.getElementById("host");
+                    const root = host.attachShadow({ mode: "open" });
+                    const child = document.createElement("span");
+                    root.appendChild(child);
+                    return [root === host.shadowRoot, root instanceof NativeShadowRoot,
+                        root.host === host, root.firstChild === child];
+                })()
+                "#,
+            )
+            .unwrap();
+        assert_eq!(result, serde_json::json!([true, true, true, true]));
+    }
+
+    #[test]
     fn shadow_root_children_expose_parent_siblings_and_composed_root() {
         let mut rt = setup_runtime("<html><body></body></html>");
         let result = rt
@@ -10974,6 +11093,85 @@ mod tests {
         })()"#).unwrap(), serde_json::json!([
             false, ["string"], ["TypeError", "TypeError", "TypeError", "TypeError", "RangeError"]
         ]));
+    }
+
+    #[test]
+    fn html_document_interface_is_defined() {
+        let mut rt = setup_runtime("<html><body></body></html>");
+        let result = rt
+            .evaluate(
+                r#"
+                [
+                  typeof HTMLDocument,
+                  document instanceof HTMLDocument,
+                  document instanceof Document,
+                  Object.getPrototypeOf(HTMLDocument.prototype) === Document.prototype,
+                  document.constructor === HTMLDocument,
+                  document.implementation.createHTMLDocument("x") instanceof HTMLDocument,
+                  document.implementation.createDocument(null, "x", null) instanceof HTMLDocument,
+                  Object.getPrototypeOf(document) === HTMLDocument.prototype,
+                  Object.getPrototypeOf(document) === Document.prototype,
+                ]
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!(["function", true, true, true, true, true, false, true, false])
+        );
+    }
+
+    #[test]
+    fn event_target_and_current_target_are_prototype_accessors() {
+        let mut rt = setup_runtime("<html><body><div id='target'></div></body></html>");
+        let result = rt
+            .evaluate(
+                r#"
+                (() => {
+                  const targetDesc = Object.getOwnPropertyDescriptor(Event.prototype, "target");
+                  const currentDesc = Object.getOwnPropertyDescriptor(Event.prototype, "currentTarget");
+                  const focusDesc = Object.getOwnPropertyDescriptor(FocusEvent.prototype, "relatedTarget");
+                  const mouseDesc = Object.getOwnPropertyDescriptor(MouseEvent.prototype, "relatedTarget");
+                  const target = document.getElementById("target");
+                  const event = new Event("probe");
+                  const seen = [];
+                  target.addEventListener("probe", (received) => seen.push([
+                    received.target === target,
+                    received.currentTarget === target,
+                    Object.getOwnPropertyDescriptor(received, "target") === undefined,
+                    Object.getOwnPropertyDescriptor(received, "currentTarget") === undefined,
+                  ]));
+                  target.dispatchEvent(event);
+                  const focus = new FocusEvent("focus", { relatedTarget: target });
+                  return [
+                    typeof targetDesc?.get,
+                    typeof currentDesc?.get,
+                    typeof focusDesc?.get,
+                    typeof mouseDesc?.get,
+                    seen,
+                    event.target === target,
+                    event.currentTarget === null,
+                    focus.relatedTarget === target,
+                    Object.getOwnPropertyDescriptor(focus, "relatedTarget") === undefined,
+                  ];
+                })()
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!([
+                "function",
+                "function",
+                "function",
+                "function",
+                [[true, true, true, true]],
+                true,
+                true,
+                true,
+                true
+            ])
+        );
     }
 
     #[test]
