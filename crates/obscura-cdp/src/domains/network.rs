@@ -50,7 +50,15 @@ pub async fn handle(
                         .iter()
                         .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
                         .collect();
-                    page.http_client.set_extra_headers(header_map).await;
+                    page.http_client.set_extra_headers(header_map.clone()).await;
+                    // Stealth pages navigate and fetch subresources through the
+                    // wreq client, so the CDP override has to reach that client
+                    // too; updating only the non-stealth client made
+                    // Network.setExtraHTTPHeaders a no-op under --stealth (#571).
+                    #[cfg(feature = "stealth")]
+                    if let Some(stealth) = &page.stealth_client {
+                        stealth.set_extra_headers(header_map).await;
+                    }
                 }
             }
             Ok(json!({}))
@@ -169,6 +177,39 @@ mod tests {
             same_site: String::new(),
             expires: None,
         }
+    }
+
+    #[cfg(feature = "stealth")]
+    #[tokio::test]
+    async fn set_extra_http_headers_reaches_the_stealth_client() {
+        let mut ctx = CdpContext::new_with_options(None, true);
+        let page_id = ctx.create_page();
+        let session = Some("headers-session".to_string());
+        ctx.sessions.insert(session.clone().unwrap(), page_id.clone());
+
+        handle(
+            "setExtraHTTPHeaders",
+            &json!({"headers": {"X-Test": "one"}}),
+            &mut ctx,
+            &session,
+        )
+        .await
+        .expect("setExtraHTTPHeaders must succeed");
+
+        let page = ctx.get_page(&page_id).unwrap();
+        assert_eq!(
+            page.http_client.extra_headers.read().await.get("X-Test").map(String::as_str),
+            Some("one")
+        );
+        let stealth = page
+            .stealth_client
+            .as_ref()
+            .expect("a stealth context must build a stealth client");
+        assert_eq!(
+            stealth.extra_headers.read().await.get("X-Test").map(String::as_str),
+            Some("one"),
+            "the stealth transport must receive the CDP header override"
+        );
     }
 
     #[tokio::test]
