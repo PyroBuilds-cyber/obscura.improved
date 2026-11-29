@@ -21,6 +21,12 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 async-trait = "0.1"
+# Already in the tree through reqwest. Needed directly so the default client can
+# install a verifier that accepts AIA-fetched intermediates (see aia.rs).
+# default-features off: the default would add aws-lc-rs next to reqwest's ring.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+base64 = { workspace = true }
 encoding_rs = "0.8"
 tempfile = "3"
 psl = "2"
