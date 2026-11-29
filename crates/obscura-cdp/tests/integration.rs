@@ -68,6 +68,7 @@ integration_tests!(
     nodefilter_constants,
     page_close_destroys_target,
     page_frame_contract,
+    page_websocket,
     page_websocket_target,
     runtime_by_value_undefined,
     runtime_console_events,
