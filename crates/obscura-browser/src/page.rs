@@ -431,6 +431,10 @@ pub struct Page {
     /// without parameters, or empty when no type was supplied.
     /// Exposed to JS as `document.contentType`.
     pub content_type: String,
+    /// Current document's `Content-Security-Policy` header, if any. The JS
+    /// runtime parses it and enforces `img-src` before image requests reach
+    /// the network.
+    content_security_policy: Option<String>,
     /// Monotonic origin for the current document's CSS animation timeline.
     /// It is reset once author styles are installed, so stylesheet download
     /// latency does not incorrectly advance newly-created animations.
@@ -1304,6 +1308,7 @@ impl Page {
             default_background_color_override: None,
             encoding: "UTF-8".to_string(),
             content_type: String::new(),
+            content_security_policy: None,
             render_intent: false,
             lazy_js: false,
             phase_timing: false,
@@ -2303,6 +2308,7 @@ impl Page {
         rt.set_url(&self.url_string());
         rt.set_encoding(&self.encoding);
         rt.set_content_type(&self.content_type);
+        rt.set_content_security_policy(self.content_security_policy.as_deref());
         rt.set_title(&self.title);
         rt.set_referrer(&self.referrer);
         let (session_history, session_index) = self.predicted_session_history();
@@ -4145,6 +4151,7 @@ impl Page {
     ) -> Result<(), PageError> {
         let url = Url::parse(url_str).map_err(|e| PageError::InvalidUrl(e.to_string()))?;
         self.navigation_timing = NavigationTiming::default();
+        self.content_security_policy = None;
 
         // The previous document's background loads end with the document.
         self.retire_render_resources();
@@ -4294,6 +4301,11 @@ impl Page {
         let (body_text, encoding_name) =
             obscura_net::decode_response_with_name(&response.body, response.content_type());
         self.encoding = encoding_name.to_string();
+        self.content_security_policy = response
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-security-policy"))
+            .map(|(_, value)| value.clone());
         self.navigation_timing.record("domLoading");
         // A non-HTML text response is a plain-text document, not an HTML one
         // that happens to hold text: every `<word>` in a .txt or .md body
@@ -4595,6 +4607,7 @@ impl Page {
         ));
         self.title = String::new();
         self.content_type.clear();
+        self.content_security_policy = None;
         self.lifecycle = LifecycleState::Loaded;
         self.document_timeline_origin = std::time::Instant::now();
     }
@@ -4697,7 +4710,10 @@ impl Page {
         // Preserve the historical warmup bound. Anything beyond this batch
         // is reported again by a later cache-only layout.
         for (url, profile, is_font) in candidates.into_iter().take(MAX_STYLESHEET_RESOURCES) {
-            if subresource_allowed(Some(&document_url), &url) && !self.should_block_url(&url) {
+            if subresource_allowed(Some(&document_url), &url)
+                && !self.should_block_url(&url)
+                && js.image_csp_allows(&url)
+            {
                 loadable.push((url, profile, is_font));
             } else {
                 rejected.push((url, profile, is_font));
@@ -11795,6 +11811,16 @@ mod tests {
     /// A page with a transport and arbitrary body markup, wired like `init_js`.
     #[cfg(feature = "render")]
     fn page_with_transport_and_body(id: &str, page_url: &str, body: &str) -> super::Page {
+        page_with_transport_body_and_csp(id, page_url, body, None)
+    }
+
+    #[cfg(feature = "render")]
+    fn page_with_transport_body_and_csp(
+        id: &str,
+        page_url: &str,
+        body: &str,
+        csp: Option<&str>,
+    ) -> super::Page {
         let context = std::sync::Arc::new(crate::BrowserContext::with_storage_and_network(
             id.to_string(),
             None,
@@ -11811,6 +11837,7 @@ mod tests {
         runtime.set_viewport(400.0, 300.0);
         runtime.set_http_client(page.http_client.clone());
         runtime.set_callbacks(page.callbacks.clone());
+        runtime.set_content_security_policy(csp);
         runtime.run_page_init();
         page.js = Some(runtime);
         page.url = Some(url::Url::parse(page_url).unwrap());
@@ -12268,6 +12295,101 @@ mod tests {
             });
             assert!(!paused.is_empty(), "{mode} image must pause before transport");
         }
+    }
+
+    #[cfg(feature = "render")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn csp_img_src_blocks_renderer_image_requests() {
+        let (address, _peak, _open, seen) = spawn_counting_svg_server(0, 3);
+        let page_url = format!("http://{address}/page");
+        let image = format!("http://{address}/blocked.svg");
+        let mut page = page_with_transport_body_and_csp(
+            "csp-block",
+            &page_url,
+            &format!(r#"<img src="{image}">"#),
+            Some("img-src 'none'"),
+        );
+        let _ = page.prepare_screenshot_resources(500).await;
+        let _ = page.screenshot((400.0, 300.0));
+        assert!(
+            seen.try_recv().is_err(),
+            "an image blocked by img-src reached the HTTP transport"
+        );
+        assert_eq!(
+            page.evaluate("document.images[0].naturalWidth"),
+            serde_json::json!(0.0)
+        );
+    }
+
+    #[cfg(feature = "render")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn csp_img_src_allows_same_origin_images() {
+        let (address, _peak, _open, seen) = spawn_counting_svg_server(0, 3);
+        let page_url = format!("http://{address}/page");
+        let image = format!("http://{address}/allowed.svg");
+        let mut page = page_with_transport_body_and_csp(
+            "csp-allow",
+            &page_url,
+            &format!(r#"<img src="{image}">"#),
+            Some("img-src 'self'"),
+        );
+        let loaded = page.prepare_screenshot_resources(3_000).await;
+        assert!(loaded >= 1, "the allowed image was not warmed");
+        let line = seen.try_recv().expect("the allowed image never reached the server");
+        assert!(line.starts_with("GET /allowed.svg "), "{line}");
+        assert_eq!(
+            page.evaluate("document.images[0].naturalWidth"),
+            serde_json::json!(20.0)
+        );
+    }
+
+    #[cfg(feature = "render")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_reads_the_content_security_policy_header() {
+        use obscura_js::ops::InterceptResolution;
+        let context = std::sync::Arc::new(crate::BrowserContext::with_storage_and_network(
+            "csp-header".to_string(),
+            None,
+            false,
+            None,
+            None,
+            true,
+        ));
+        let mut page = super::Page::new("csp-header".to_string(), context);
+        let mut requests = page.enable_interception();
+        let (result, ()) = tokio::join!(page.navigate("http://127.0.0.1:9/page"), async {
+            let request = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                requests.recv(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            request
+                .resolver
+                .send(InterceptResolution::Fulfill {
+                    status: 200,
+                    headers: [
+                        ("content-type".into(), "text/html".into()),
+                        ("content-security-policy".into(), "img-src 'none'".into()),
+                    ]
+                    .into(),
+                    body: "<html><body><p>ok</p></body></html>".into(),
+                    body_base64: String::new(),
+                })
+                .ok()
+                .unwrap();
+        });
+        result.unwrap();
+        assert_eq!(
+            page.content_security_policy.as_deref(),
+            Some("img-src 'none'")
+        );
+        assert!(!page
+            .js
+            .as_ref()
+            .unwrap()
+            .image_csp_allows("http://127.0.0.1:9/a.png"));
     }
 
     #[cfg(feature = "render")]

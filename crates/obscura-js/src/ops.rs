@@ -515,6 +515,8 @@ pub struct ObscuraState {
     pub referrer: String,
     pub navigation_timing: NavigationTiming,
     pub blocked_urls: Vec<String>,
+    /// Current document's image CSP. Child frame realms inherit it.
+    pub csp: Option<crate::csp::CspPolicy>,
     pub cookie_jar: Option<Arc<CookieJar>>,
     /// BrowserContext-scoped `localStorage`. Shared by every page of one
     /// context and keyed by origin, so a realm rebuild cannot lose it.
@@ -811,6 +813,7 @@ impl ObscuraState {
         self.callbacks = parent.callbacks.clone();
         self.encoding = parent.encoding.clone();
         self.blocked_urls = parent.blocked_urls.clone();
+        self.csp = parent.csp.clone();
         self.intercept_enabled = parent.intercept_enabled;
         self.page_in_flight = parent.page_in_flight.clone();
         #[cfg(feature = "stealth")]
@@ -843,6 +846,7 @@ impl ObscuraState {
             referrer: String::new(),
             navigation_timing: NavigationTiming::default(),
             blocked_urls: Vec::new(),
+            csp: None,
             cookie_jar: None,
             local_storage: Some(Arc::new(OriginStorage::default())),
             session_storage: Some(Arc::new(OriginStorage::default())),
@@ -4792,6 +4796,7 @@ async fn fetch_url_inner(
         "Script" => (ResourceType::Script, "Script"),
         "Stylesheet" => (ResourceType::Stylesheet, "Stylesheet"),
         "Document" => (ResourceType::Document, "Document"),
+        "Image" => (ResourceType::Image, "Image"),
         "XHR" => (ResourceType::Xhr, "XHR"),
         _ => (ResourceType::Fetch, "Fetch"),
     };
@@ -4818,6 +4823,25 @@ async fn fetch_url_inner(
                     "blocked": true,
                 })
                 .to_string());
+            }
+        }
+        if resource_type == ResourceType::Image {
+            if let Some(csp) = gs.csp.as_ref() {
+                if let (Ok(document), Ok(target)) =
+                    (url::Url::parse(&gs.url), url::Url::parse(&url))
+                {
+                    if !csp.allows_image(&target, &document) {
+                        return Ok(serde_json::json!({
+                            "status": 0,
+                            "body": "",
+                            "url": url,
+                            "headers": {},
+                            "blocked": true,
+                            "error": "Blocked by Content-Security-Policy img-src",
+                        })
+                        .to_string());
+                    }
+                }
             }
         }
         // Record the resource the page pulled in via fetch()/XHR so `--dump
@@ -10082,6 +10106,12 @@ async fn op_load_image_metadata(state: Rc<RefCell<OpState>>, nid: u32, frame_id:
         let blocked = gs.blocked_urls.iter().any(|pattern| {
             pattern == "*" || selected_url.contains(pattern) || glob_match(pattern, &selected_url)
         });
+        let csp_blocked = gs.csp.as_ref().is_some_and(|csp| {
+            match (url::Url::parse(&gs.url), url::Url::parse(&selected_url)) {
+                (Ok(document), Ok(target)) => !csp.allows_image(&target, &document),
+                _ => false,
+            }
+        });
         (
             gs.document_generation,
             selected_url,
@@ -10090,7 +10120,7 @@ async fn op_load_image_metadata(state: Rc<RefCell<OpState>>, nid: u32, frame_id:
             RenderResourceFetcher::from_state(&gs),
             has_page_transport(&gs),
             Arc::clone(&gs.page_in_flight),
-            blocked,
+            blocked || csp_blocked,
         )
     };
 

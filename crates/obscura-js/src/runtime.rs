@@ -1479,6 +1479,27 @@ impl ObscuraJsRuntime {
         self.state.borrow_mut().blocked_urls = patterns;
     }
 
+    /// Install the current document's `Content-Security-Policy` header so
+    /// image loads can enforce `img-src` before they reach the transport.
+    pub fn set_content_security_policy(&self, header: Option<&str>) {
+        self.state.borrow_mut().csp = header
+            .map(str::trim)
+            .filter(|header| !header.is_empty())
+            .map(crate::csp::CspPolicy::parse);
+    }
+
+    /// Whether the current document's CSP permits an image at `url`.
+    pub fn image_csp_allows(&self, url: &str) -> bool {
+        let state = self.state.borrow();
+        let Some(csp) = state.csp.as_ref() else {
+            return true;
+        };
+        match (url::Url::parse(&state.url), url::Url::parse(url)) {
+            (Ok(document), Ok(target)) => csp.allows_image(&target, &document),
+            _ => true,
+        }
+    }
+
     pub fn take_pending_navigation(&self) -> Option<(String, String, String)> {
         self.state.borrow_mut().pending_navigation.take()
     }
@@ -2359,6 +2380,8 @@ impl ObscuraJsRuntime {
         }
         let misses = state.render_resources.take_sync_misses();
         let mut requests = Vec::new();
+        let csp = state.csp.clone();
+        let document = url::Url::parse(&state.url).ok();
         for (url, profile, is_font) in misses {
             // Fetch interception patterns pause requests; they are not a URL
             // blocklist. Static renderer resources currently pass through,
@@ -2367,8 +2390,14 @@ impl ObscuraJsRuntime {
                 .blocked_urls
                 .iter()
                 .any(|pattern| crate::ops::glob_match(pattern, &url));
+            let csp_blocked = csp.as_ref().is_some_and(|csp| {
+                match (document.as_ref(), url::Url::parse(&url)) {
+                    (Some(document), Ok(target)) => !csp.allows_image(&target, document),
+                    _ => false,
+                }
+            });
             let allowed = page_render_resource_url_allowed(&state.url, &url);
-            if blocked || !allowed {
+            if blocked || csp_blocked || !allowed {
                 match profile {
                     Some(profile) => state.render_resources.seed_image_missing(url, profile),
                     None => state.render_resources.seed_missing(url),
