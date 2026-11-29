@@ -10576,23 +10576,21 @@ fn build_any(
             return None;
         }
         match style.vertical_align {
-            Some(crate::VerticalAlign::Middle) => Some(taffy::AlignSelf::CENTER),
             Some(crate::VerticalAlign::Bottom) => Some(taffy::AlignSelf::FLEX_END),
             Some(crate::VerticalAlign::Top) => Some(taffy::AlignSelf::FLEX_START),
             // The initial value is `baseline`; atomic inline boxes share the
-            // line's baseline instead of sticking to its top edge.
-            Some(crate::VerticalAlign::Baseline) | None => Some(taffy::AlignSelf::BASELINE),
-            // Text-run offsets are applied to shaped glyphs, not to the
-            // atomic box's cross-axis alignment. Keep the box on the shared
-            // baseline instead of falling back to top alignment.
-            Some(
-                crate::VerticalAlign::Sub
-                | crate::VerticalAlign::Super
-                | crate::VerticalAlign::TextTop
-                | crate::VerticalAlign::TextBottom
-                | crate::VerticalAlign::Length(_)
-                | crate::VerticalAlign::Percent(_),
-            ) => Some(taffy::AlignSelf::BASELINE),
+            // line's baseline instead of sticking to its top edge. Middle,
+            // text-top, text-bottom and the length-like offsets are applied
+            // as a relative baseline shift after this alignment.
+            Some(crate::VerticalAlign::Baseline)
+            | Some(crate::VerticalAlign::Middle)
+            | Some(crate::VerticalAlign::Sub)
+            | Some(crate::VerticalAlign::Super)
+            | Some(crate::VerticalAlign::TextTop)
+            | Some(crate::VerticalAlign::TextBottom)
+            | Some(crate::VerticalAlign::Length(_))
+            | Some(crate::VerticalAlign::Percent(_))
+            | None => Some(taffy::AlignSelf::BASELINE),
         }
     });
     let needs_outer = styles.get(&id).is_some_and(|style| {
@@ -10609,6 +10607,7 @@ fn build_any(
                 let _ = taffy_tree.set_style(inner, adjusted);
             }
         }
+        apply_inline_atomic_vertical_align(taffy_tree, inner, styles.get(&id));
         return vec![inner];
     }
 
@@ -10661,8 +10660,81 @@ fn build_any(
         ..Default::default()
     };
     match taffy_tree.new_with_children(outer_style, &[inner]) {
-        Ok(outer) => vec![outer],
+        Ok(outer) => {
+            apply_inline_atomic_vertical_align(taffy_tree, outer, styles.get(&id));
+            vec![outer]
+        }
         Err(_) => vec![inner],
+    }
+}
+
+/// Shift an atomic inline box by its `vertical-align` offset. Taffy aligns the
+/// box to the line baseline first; a relative inset applies the baseline
+/// offset without changing the box's own size. A downward shift also reserves
+/// its overflow in the flex line with a bottom margin, so the line box grows
+/// the way Chrome's does for `sub`, negative lengths and `text-bottom`.
+fn apply_inline_atomic_vertical_align(
+    taffy_tree: &mut TaffyTree<usize>,
+    node: taffy::NodeId,
+    style: Option<&crate::LayoutStyle>,
+) {
+    let Some(style) = style.filter(|style| {
+        crate::is_inline_level_box(style) && (style.is_replaced_box || style.is_inline_block)
+    }) else {
+        return;
+    };
+    let font_size = style.font_size.unwrap_or(16.0);
+    let shift = match style.vertical_align {
+        Some(crate::VerticalAlign::Sub) => -0.25 * font_size,
+        Some(crate::VerticalAlign::Super) => 0.375 * font_size,
+        Some(crate::VerticalAlign::Length(pixels)) => pixels,
+        Some(crate::VerticalAlign::Percent(fraction)) => {
+            fraction * crate::inline::used_line_height(style)
+        }
+        Some(crate::VerticalAlign::Middle) => {
+            let Some(height) = atomic_box_height(style) else { return };
+            font_size / 4.0 - height / 2.0
+        }
+        Some(crate::VerticalAlign::TextTop) => {
+            let Some(height) = atomic_box_height(style) else { return };
+            let (ascent, _) = crate::inline::style_font_box(style);
+            ascent - height
+        }
+        Some(crate::VerticalAlign::TextBottom) => {
+            let Some(_height) = atomic_box_height(style) else { return };
+            let (_, descent) = crate::inline::style_font_box(style);
+            -descent
+        }
+        _ => return,
+    };
+    if !shift.is_finite() || shift == 0.0 {
+        return;
+    }
+    let Ok(current) = taffy_tree.style(node) else {
+        return;
+    };
+    let mut adjusted = current.clone();
+    adjusted.position = taffy::Position::Relative;
+    adjusted.inset.top = taffy::style::LengthPercentageAuto::length(-shift);
+    if shift < 0.0 {
+        adjusted.margin.bottom = taffy::style::LengthPercentageAuto::length(-shift);
+    }
+    let _ = taffy_tree.set_style(node, adjusted);
+}
+
+/// Border-box height for an atomic inline box whose size is knowable before
+/// layout. Replaced elements carry it in their intrinsic size or used height;
+/// an inline-block with an explicit height also qualifies. Auto-height
+/// inline-blocks fall back to baseline alignment because their height is only
+/// known after the layout pass that the offset would affect.
+fn atomic_box_height(style: &crate::LayoutStyle) -> Option<f32> {
+    if !(style.is_replaced_box || style.is_inline_block) {
+        return None;
+    }
+    match style.height {
+        crate::Dimension::Px(height) => Some(height),
+        crate::Dimension::Auto => style.intrinsic_size.map(|(_, height)| height),
+        _ => None,
     }
 }
 
@@ -14477,6 +14549,37 @@ fn build_mixed_block(
                 if join_after {
                     atoms.extend(after_leaves.iter().copied());
                     after_pending = false;
+                }
+                let has_atomic = run.iter().any(|&cid| {
+                    styles
+                        .get(&cid)
+                        .is_some_and(|child| child.is_replaced_box || child.is_inline_block)
+                });
+                if has_text_strut && has_atomic {
+                    // Mixed text and atomic content keeps the parent font's
+                    // descent below the shared baseline. Image-only lines do
+                    // not reserve it in Chromium, and pure text already owns
+                    // its own line box, so add the zero-sized strut only for
+                    // this mixed case.
+                    let descent = crate::inline::strut_descent(style);
+                    if descent > 0.0 {
+                        let strut_style = taffy::Style {
+                            size: taffy::Size {
+                                width: taffy::Dimension::length(0.0),
+                                height: taffy::Dimension::length(0.0),
+                            },
+                            margin: taffy::Rect {
+                                top: taffy::style::LengthPercentageAuto::length(0.0),
+                                right: taffy::style::LengthPercentageAuto::length(0.0),
+                                bottom: taffy::style::LengthPercentageAuto::length(descent),
+                                left: taffy::style::LengthPercentageAuto::length(0.0),
+                            },
+                            align_self: Some(taffy::AlignSelf::BASELINE),
+                            flex_shrink: 0.0,
+                            ..Default::default()
+                        };
+                        atoms.push(taffy_tree.new_leaf(strut_style).ok()?);
+                    }
                 }
                 if atoms.is_empty() {
                     // Whitespace-only run between blocks: no anonymous box.

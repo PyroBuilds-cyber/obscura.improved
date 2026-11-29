@@ -27,6 +27,59 @@ fn inline_vertical_align_keywords_and_offsets_parse() {
 }
 
 #[test]
+fn mixed_text_and_atomic_line_reserves_the_strut_descent() {
+    let tree = parse_html(
+        r#"<style>html,body{margin:0;font-family:monospace;font-size:16px}</style>
+        <div id="row">x<img width="40" height="40"></div>"#,
+    );
+    let layout = layout_dom(&tree, (800.0, 200.0));
+    let row = layout.rects[&tree.get_element_by_id("row").unwrap()];
+    assert!(
+        row.height >= 44.0,
+        "text plus a 40px image lost the text descent: {row:?}"
+    );
+}
+
+#[test]
+fn atomic_images_apply_vertical_align_offsets() {
+    let tree = parse_html(
+        r#"<style>html,body{margin:0;font-family:monospace;font-size:16px}</style>
+        <div id="base"><img id="base-i" width="10" height="10"><img width="40" height="40"></div>
+        <div id="super"><img id="super-i" width="10" height="10" style="vertical-align:super"><img width="40" height="40"></div>
+        <div id="sub"><img id="sub-i" width="10" height="10" style="vertical-align:sub"><img width="40" height="40"></div>
+        <div id="len"><img id="len-i" width="10" height="10" style="vertical-align:10px"><img width="40" height="40"></div>
+        <div id="neglen"><img id="neglen-i" width="10" height="10" style="vertical-align:-10px"><img width="40" height="40"></div>
+        <div id="pct"><img id="pct-i" width="10" height="10" style="vertical-align:50%"><img width="40" height="40"></div>
+        <div id="top"><img id="top-i" width="10" height="10" style="vertical-align:top"><img width="40" height="40"></div>
+        <div id="bottom"><img id="bottom-i" width="10" height="10" style="vertical-align:bottom"><img width="40" height="40"></div>
+        <div id="middle"><img id="middle-i" width="10" height="10" style="vertical-align:middle"><img width="40" height="40"></div>
+        <div id="texttop"><img id="texttop-i" width="10" height="10" style="vertical-align:text-top"><img width="40" height="40"></div>
+        <div id="textbottom"><img id="textbottom-i" width="10" height="10" style="vertical-align:text-bottom"><img width="40" height="40"></div>"#,
+    );
+    let layout = layout_dom(&tree, (800.0, 600.0));
+    let probe = |row: &str, image: &str| {
+        let row = layout.rects[&tree.get_element_by_id(row).unwrap()];
+        let image = layout.rects[&tree.get_element_by_id(image).unwrap()];
+        ((image.y - row.y).round(), row.height.round())
+    };
+    assert_eq!(probe("base", "base-i"), (30.0, 40.0));
+    assert_eq!(probe("super", "super-i"), (24.0, 40.0));
+    assert_eq!(probe("sub", "sub-i"), (34.0, 44.0));
+    assert_eq!(probe("len", "len-i"), (20.0, 40.0));
+    assert_eq!(probe("neglen", "neglen-i"), (40.0, 50.0));
+    assert_eq!(probe("pct", "pct-i"), (21.0, 40.0));
+    assert_eq!(probe("top", "top-i"), (0.0, 40.0));
+    assert_eq!(probe("bottom", "bottom-i"), (30.0, 40.0));
+    assert_eq!(probe("middle", "middle-i"), (31.0, 41.0));
+    let (text_top, text_top_h) = probe("texttop", "texttop-i");
+    assert!(text_top < 30.0 && text_top > 20.0, "text-top y={text_top}");
+    assert_eq!(text_top_h, 40.0);
+    let (text_bottom, text_bottom_h) = probe("textbottom", "textbottom-i");
+    assert!(text_bottom > 30.0, "text-bottom y={text_bottom}");
+    assert!(text_bottom_h >= 44.0, "text-bottom line={text_bottom_h}");
+}
+
+#[test]
 fn shifted_text_grows_the_inline_block_line_box() {
     let tree = parse_html(
         r#"<style>html,body{margin:0}.box{display:inline-block;font:20px/24px monospace}</style>

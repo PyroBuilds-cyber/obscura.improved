@@ -780,6 +780,30 @@ pub(crate) fn used_line_height(style: &LayoutStyle) -> f32 {
     used_line_height_with_metrics(style, bundled_face_metrics(family))
 }
 
+/// Space the parent font's strut reserves below the baseline in a mixed
+/// text/atomic line. An image-only line does not reserve it in Chromium; a
+/// line that also contains text does, and the text's descent sits below the
+/// image baseline.
+pub(crate) fn strut_descent(style: &LayoutStyle) -> f32 {
+    let family = resolve_font_family(style.font_family.as_deref());
+    let metrics = bundled_face_metrics(family);
+    let font_size = style.font_size.unwrap_or(16.0);
+    let (ascent, descent) = fitted_font_box_metrics(font_size, metrics);
+    let line_height = used_line_height_with_metrics(style, metrics).max(ascent + descent);
+    ((line_height - ascent - descent).max(0.0) / 2.0 + descent).max(0.0)
+}
+
+/// Fitted font ascent and descent for `style`'s font. Used by atomic inline
+/// `vertical-align: text-top` and `text-bottom`, whose reference edges are the
+/// parent's font box rather than the line box.
+pub(crate) fn style_font_box(style: &LayoutStyle) -> (f32, f32) {
+    let family = resolve_font_family(style.font_family.as_deref());
+    fitted_font_box_metrics(
+        style.font_size.unwrap_or(16.0),
+        bundled_face_metrics(family),
+    )
+}
+
 type ClipTextFill = (f32, Vec<([u8; 4], Option<f32>)>);
 
 /// Per-glyph flags carried through cosmic-text's metadata. The common
