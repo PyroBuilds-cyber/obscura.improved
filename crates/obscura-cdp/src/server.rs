@@ -1459,6 +1459,13 @@ async fn cdp_processor(
                             runtime_pump_error_streak = 0;
                             runtime_pump_armed = !reached_idle;
                         }
+                        Err(error) if error == "autonomous browser task was preempted" => {
+                            // A waiting CDP command shortened the autonomous
+                            // deadline. The isolate was cleared before this
+                            // error surfaced; keep pumping after the command.
+                            runtime_pump_error_streak = 0;
+                            runtime_pump_armed = ctx.pages.iter().any(|page| page.has_js());
+                        }
                         Err(error) => {
                             runtime_pump_error_streak = runtime_pump_error_streak.saturating_add(1);
                             runtime_pump_armed = runtime_pump_error_streak <= 3
@@ -2918,6 +2925,22 @@ async fn handle_connection_ws(
                         return Ok(());
                     }
                 } else {
+                    // A page command waiting behind autonomous work gets a
+                    // short grace before the existing V8 watchdog terminates
+                    // that task. The page turn treats this as a normal yield,
+                    // so the command is dispatched next.
+                    if let Ok(req) = serde_json::from_str::<CdpRequest>(&text) {
+                        if let Some(page) = req.session_id.as_deref()
+                            .and_then(|session| interrupt_routes.lock().unwrap().get(session).cloned())
+                            .filter(|page| page != "browser")
+                        {
+                            obscura_js::cdp_watchdog::preempt_after(
+                                connection_thread,
+                                &page,
+                                std::time::Duration::from_millis(500),
+                            );
+                        }
+                    }
                     let _ = msg_tx.send(ServerMessage::Cdp(CdpMessage {
                         text: text.to_string(),
                         reply_tx: reply_tx.clone(),

@@ -80,6 +80,9 @@ struct Slot {
     deadline: Option<Instant>,
     handle: IsolateHandle,
     fired: Arc<AtomicBool>,
+    /// Autonomous page work may be shortened when a CDP command is waiting.
+    preemptible: bool,
+    preempted: Arc<AtomicBool>,
 }
 
 struct Shared {
@@ -143,6 +146,14 @@ fn watchdog_loop(s: Arc<Shared>) {
 pub struct Armed {
     gen: u64,
     fired: Arc<AtomicBool>,
+    preempted: Arc<AtomicBool>,
+}
+
+impl Armed {
+    /// Whether a waiting CDP command shortened this slot's deadline.
+    pub fn was_preempted(&self) -> bool {
+        self.preempted.load(Ordering::SeqCst)
+    }
 }
 
 /// Arm the shared watchdog for the current command. If the isolate is still
@@ -155,11 +166,27 @@ pub fn arm(handle: IsolateHandle, budget: Duration) -> Armed {
 /// Register active execution for a page, with an optional automatic deadline.
 /// A missing deadline still permits an explicit Runtime.terminateExecution.
 pub fn arm_scoped(handle: IsolateHandle, budget: Option<Duration>, scope: Option<ExecutionScope>) -> Armed {
+    arm_scoped_mode(handle, budget, scope, false)
+}
+
+/// Arm autonomous page work that a waiting CDP command may preempt. The
+/// normal deadline still applies when no command arrives.
+pub fn arm_preemptible(handle: IsolateHandle, budget: Option<Duration>, scope: Option<ExecutionScope>) -> Armed {
+    arm_scoped_mode(handle, budget, scope, true)
+}
+
+fn arm_scoped_mode(
+    handle: IsolateHandle,
+    budget: Option<Duration>,
+    scope: Option<ExecutionScope>,
+    preemptible: bool,
+) -> Armed {
     let s = shared();
     let mut guard = s.state.lock().unwrap();
     guard.1 += 1;
     let gen = guard.1;
     let fired = Arc::new(AtomicBool::new(false));
+    let preempted = Arc::new(AtomicBool::new(false));
     guard.0.insert(
         gen,
         Slot {
@@ -167,10 +194,12 @@ pub fn arm_scoped(handle: IsolateHandle, budget: Option<Duration>, scope: Option
             deadline: budget.map(|budget| Instant::now() + budget),
             handle,
             fired: fired.clone(),
+            preemptible,
+            preempted: preempted.clone(),
         },
     );
     s.cv.notify_one();
-    Armed { gen, fired }
+    Armed { gen, fired, preempted }
 }
 
 /// Disarm the command's watchdog. Returns true if it had already fired
@@ -183,6 +212,33 @@ pub fn disarm(armed: Armed) -> bool {
     // Wake the worker so it recomputes its sleep if we removed the nearest slot.
     s.cv.notify_one();
     armed.fired.load(Ordering::SeqCst)
+}
+
+/// Shorten a preemptible autonomous deadline when a CDP command is waiting.
+/// The watchdog thread terminates the page task after `grace` unless the task
+/// finishes and disarms first. Commands never preempt their own V8 entry.
+pub fn preempt_after(owner: std::thread::ThreadId, page: &str, grace: Duration) {
+    let s = shared();
+    let mut guard = s.state.lock().unwrap();
+    let deadline = Instant::now() + grace;
+    let mut changed = false;
+    for slot in guard.0.values_mut() {
+        if !slot.preemptible {
+            continue;
+        }
+        let Some(scope) = slot.scope.as_ref() else { continue };
+        if scope.owner != owner || scope.page.as_ref() != page {
+            continue;
+        }
+        if slot.deadline.is_none_or(|current| current > deadline) {
+            slot.deadline = Some(deadline);
+            slot.preempted.store(true, Ordering::SeqCst);
+            changed = true;
+        }
+    }
+    if changed {
+        s.cv.notify_one();
+    }
 }
 
 /// Interrupt only this page's synchronous V8 entry. Whole-phase watchdogs

@@ -437,8 +437,17 @@ impl WatchdogToken {
     /// Stop the watchdog. Returns true if it had already fired (terminated the
     /// isolate). The caller must then clear the termination flag via
     /// [`ObscuraJsRuntime::cancel_termination`] before the next eval.
-    pub fn stop(mut self) -> bool {
-        self.armed.take().map(crate::cdp_watchdog::disarm).unwrap_or(false)
+    pub fn stop(self) -> bool {
+        self.stop_with_reason().0
+    }
+
+    /// Stop the watchdog and report whether a waiting CDP command shortened
+    /// its deadline. Both flags are false when the task finished normally.
+    pub fn stop_with_reason(mut self) -> (bool, bool) {
+        let Some(armed) = self.armed.take() else { return (false, false) };
+        let preempted = armed.was_preempted();
+        let fired = crate::cdp_watchdog::disarm(armed);
+        (fired, preempted)
     }
 }
 
@@ -3932,6 +3941,13 @@ impl ObscuraJsRuntime {
         )) }
     }
 
+    /// Arm autonomous page work that a waiting CDP command may preempt.
+    pub fn arm_preemptible_watchdog(&self, budget: Option<std::time::Duration>) -> WatchdogToken {
+        WatchdogToken { armed: Some(crate::cdp_watchdog::arm_preemptible(
+            self.isolate_handle(), budget, self.watchdog_scope.clone(),
+        )) }
+    }
+
     /// This runtime's V8 isolate handle (captured at construction, stable for
     /// the isolate's life). Lets the CDP dispatcher arm a per-command watchdog
     /// from `&self`.
@@ -4096,13 +4112,18 @@ impl ObscuraJsRuntime {
         self.service_render_resources();
         self.begin_javascript_task();
 
-        let checkpoint_watchdog = self.arm_execution_watchdog(Some(
+        let checkpoint_watchdog = self.arm_preemptible_watchdog(Some(
             std::time::Duration::from_millis(AUTONOMOUS_TASK_WATCHDOG_MS),
         ));
         self.runtime().v8_isolate().perform_microtask_checkpoint();
-        if checkpoint_watchdog.stop() {
+        let (checkpoint_fired, checkpoint_preempted) = checkpoint_watchdog.stop_with_reason();
+        if checkpoint_fired {
             self.cancel_termination();
-            return Err("autonomous microtask checkpoint was terminated".into());
+            return Err(if checkpoint_preempted {
+                "autonomous browser task was preempted".into()
+            } else {
+                "autonomous microtask checkpoint was terminated".into()
+            });
         }
         if self.recover_heap_limit() {
             return Err("JavaScript heap limit exceeded; execution terminated".into());
@@ -4114,18 +4135,20 @@ impl ObscuraJsRuntime {
         let mut waiting_for_wake = false;
         let result = std::future::poll_fn(|cx| {
             let task_generation = self.state.borrow().animation_task_generation;
-            let watchdog = self.arm_execution_watchdog(Some(
+            let watchdog = self.arm_preemptible_watchdog(Some(
                 std::time::Duration::from_millis(AUTONOMOUS_TASK_WATCHDOG_MS),
             ));
             let tick = self
                 .runtime()
                 .poll_event_loop(cx, deno_core::PollEventLoopOptions::default());
-            let watchdog_fired = watchdog.stop();
+            let (watchdog_fired, preempted) = watchdog.stop_with_reason();
             if watchdog_fired {
                 self.runtime().v8_isolate().cancel_terminate_execution();
-                return std::task::Poll::Ready(Err(
-                    "autonomous browser task was terminated".into(),
-                ));
+                return std::task::Poll::Ready(Err(if preempted {
+                    "autonomous browser task was preempted".into()
+                } else {
+                    "autonomous browser task was terminated".into()
+                }));
             }
             if self.has_ready_cdp_evaluations() || self.has_pending_frame_tasks() {
                 return std::task::Poll::Ready(Ok(false));

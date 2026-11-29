@@ -75,6 +75,7 @@ integration_tests!(
     runtime_get_properties_objectid_escaping,
     runtime_primitives,
     runtime_terminate_execution,
+    scheduler_latency_probe,
     scroll_event_on_assignment,
     shadow_root_hit_testing,
     structured_clone_crypto_parity,
