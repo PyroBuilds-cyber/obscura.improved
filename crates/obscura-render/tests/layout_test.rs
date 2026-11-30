@@ -1662,6 +1662,28 @@ fn resolved_float_margins_preserve_independent_context_avoidance() {
     }
 }
 
+#[test]
+fn later_opposing_float_joins_the_band_after_a_flow_block() {
+    // Baidu's SERP floats the right rail before the toolbar and the results
+    // column after it. The left float must start below the toolbar, still
+    // beside the right float, instead of after the right float's bottom edge.
+    let tree = parse_html(r#"<!doctype html><style>
+        body { margin:0 } #container { width:1200px }
+        #right { float:right; width:400px; height:900px; margin-top:45px }
+        #toolbar { height:40px; position:relative }
+        #left { float:left; width:650px; height:1200px; padding-top:5px }
+        </style><div id="container"><div id="right"></div>
+        <div id="toolbar"></div><div id="left"></div></div>"#);
+    let layout = layout_dom(&tree, (1280.0, 900.0));
+    let rect = |id| layout.rects[&tree.get_element_by_id(id).unwrap()];
+    assert_eq!((rect("left").x, rect("left").y), (0.0, 40.0),
+        "left float must share the right float's band after the toolbar");
+    assert_eq!((rect("right").x, rect("right").y), (800.0, 45.0));
+    assert_eq!(rect("toolbar").width, 1200.0,
+        "an ordinary flow block keeps the full border-box width beside a float");
+    assert_eq!(rect("left").height, 1205.0);
+}
+
 #[cfg(feature = "paint")]
 #[test]
 fn nested_text_wraps_around_floats_and_recovers_full_line_width() {
