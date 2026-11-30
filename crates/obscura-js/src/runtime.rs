@@ -9577,6 +9577,47 @@ mod tests {
     }
 
     #[test]
+    fn shadow_root_append_child_moves_existing_nodes() {
+        // Turnstile's challenge runtime appends nodes that already belong to
+        // the light tree or the shadow root. A native tree sink that refuses
+        // the re-parent throws "The new child would create an invalid tree"
+        // and the challenge never starts (#878).
+        let mut rt = setup_runtime("<html><body></body></html>");
+        let result = rt
+            .evaluate(
+                r##"
+                const host = document.createElement("div");
+                document.body.appendChild(host);
+                host.innerHTML = '<span id="light">light</span><b id="keep">keep</b>';
+                const root = host.attachShadow({ mode: "open" });
+                const first = document.createElement("i");
+                first.id = "first";
+                root.appendChild(first);
+                const light = document.getElementById("light");
+                let movedLight;
+                try { root.appendChild(light); movedLight = root.lastChild === light; }
+                catch (error) { movedLight = error.name; }
+                const keep = document.getElementById("keep");
+                root.appendChild(keep);
+                root.appendChild(first);
+                return [
+                    root.childNodes.length,
+                    root.firstChild.id,
+                    root.lastChild.id,
+                    movedLight,
+                    host.querySelector("#light") === null,
+                    root.getElementById("light") === light,
+                ];
+                "##,
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!([3, "light", "first", true, true, true])
+        );
+    }
+
+    #[test]
     fn slot_element_has_own_brand_and_named_assignment() {
         // Regression for the idealo search result slider: Swiper's getChildren
         // helper guards with `instanceof HTMLSlotElement` before calling
