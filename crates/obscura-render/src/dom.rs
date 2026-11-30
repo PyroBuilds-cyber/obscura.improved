@@ -2028,6 +2028,12 @@ fn resolve_inline_percentage_heights(
     styles: &HashMap<NodeId, crate::LayoutStyle>,
     definite_height_nodes: &HashSet<NodeId>,
 ) -> bool {
+    if !styles
+        .values()
+        .any(|style| matches!(style.height, crate::Dimension::Percent(_)))
+    {
+        return false;
+    }
     fn visit(
         tree: &DomTree,
         taffy_tree: &mut TaffyTree<usize>,
@@ -5388,12 +5394,21 @@ fn layout_dom_once(
 ) {
     let t1 = std::time::Instant::now();
     let mut matcher = tree.matcher();
+    // Styles and custom properties have one entry per element, not per node.
+    // Sizing them from tree.len() doubles the reserved capacity on text-heavy
+    // pages; count elements once so the first-time maps neither rehash nor
+    // over-reserve.
+    let element_capacity = if retained.is_none() {
+        tree.element_count()
+    } else {
+        0
+    };
     let node_capacity = tree.len();
     let (mut styles, mut custom_properties, fresh_styles) = match retained {
         Some((retained, fresh)) => (retained.styles, retained.custom_properties, Some(fresh)),
         None => (
-            HashMap::with_capacity(node_capacity),
-            HashMap::with_capacity(node_capacity),
+            HashMap::with_capacity(element_capacity),
+            HashMap::with_capacity(element_capacity),
             None,
         ),
     };
@@ -5516,7 +5531,9 @@ fn layout_dom_once(
             color: Option<[u8; 4]>,
             font_size: Option<f32>,
             font_weight: u16,
-            font_family: Option<String>,
+            // Shared by every descendant: cloning the queue's inherited state
+            // must not allocate a fresh font stack for each child.
+            font_family: Option<std::rc::Rc<str>>,
             font_optical_sizing: crate::FontOpticalSizing,
             font_variation_settings: Vec<crate::FontVariationSetting>,
             letter_spacing: f32,
@@ -5711,8 +5728,8 @@ fn layout_dom_once(
                     inh.color = style.color.or(inh.color);
                     inh.font_size = style.font_size.or(inh.font_size);
                     inh.font_weight = crate::style::used_font_weight(style);
-                    if let Some(family) = style.font_family.as_ref() {
-                        inh.font_family = Some(family.clone());
+                    if let Some(family) = style.font_family.as_deref() {
+                        inh.font_family = Some(std::rc::Rc::from(family));
                     }
                     if let Some(value) = style.font_optical_sizing {
                         inh.font_optical_sizing = value;
@@ -6176,8 +6193,8 @@ fn layout_dom_once(
                 style.font_weight = Some(computed_weight.to_string());
                 inh.font_weight = computed_weight;
                 match &style.font_family {
-                    Some(f) => inh.font_family = Some(f.clone()),
-                    None => style.font_family = inh.font_family.clone(),
+                    Some(f) => inh.font_family = Some(std::rc::Rc::from(f.as_str())),
+                    None => style.font_family = inh.font_family.as_deref().map(str::to_owned),
                 }
                 match style.font_optical_sizing {
                     Some(value) => inh.font_optical_sizing = value,
@@ -6189,9 +6206,14 @@ fn layout_dom_once(
                         style.font_variation_settings = Some(inh.font_variation_settings.clone())
                     }
                 }
-                let is_table = tree.borrow_node(id).map_or(false, |node| {
-                    node.as_element()
-                        .map_or(false, |name| name.local.as_ref() == "table")
+                let (is_table, is_table_part) = tree.borrow_node(id).map_or((false, false), |node| {
+                    node.as_element().map_or((false, false), |name| {
+                        let local = name.local.as_ref();
+                        (
+                            local == "table",
+                            matches!(local, "tbody" | "thead" | "tfoot" | "tr" | "td" | "th"),
+                        )
+                    })
                 });
                 if is_table && inh.legacy_center && style.text_align.is_none() {
                     // The vendor alignment used by <center> centers the table
@@ -6269,14 +6291,6 @@ fn layout_dom_once(
                     Some(value) => inh.border_collapse = value,
                     None => style.border_collapse = Some(inh.border_collapse),
                 }
-                let is_table_part = tree.borrow_node(id).map_or(false, |node| {
-                    node.as_element().map_or(false, |name| {
-                        matches!(
-                            name.local.as_ref(),
-                            "tbody" | "thead" | "tfoot" | "tr" | "td" | "th"
-                        )
-                    })
-                });
                 if is_table_part {
                     match style.vertical_align {
                         Some(value) => inh.table_vertical_align = Some(value),
@@ -6361,9 +6375,9 @@ fn layout_dom_once(
                 let host_letter_spacing_non_normal =
                     style.letter_spacing_non_normal.unwrap_or(false);
                 let host_weight = crate::style::used_font_weight(style);
-                let host_family = style.font_family.clone();
+                let host_family = style.font_family.as_ref();
                 let host_optical_sizing = style.font_optical_sizing;
-                let host_variation_settings = style.font_variation_settings.clone();
+                let host_variation_settings = style.font_variation_settings.as_ref();
                 let host_line_height = style.line_height;
                 let host_white_space = style.white_space;
                 let host_overflow_wrap = style.overflow_wrap;
@@ -6382,10 +6396,10 @@ fn layout_dom_once(
                 let host_is_table_box = style.is_table_box;
                 let host_is_table_cell_box = style.is_table_cell_box;
                 let host_table_row_display = style.table_row_display;
-                let host_grid_auto_columns = style.grid_auto_columns.clone();
-                let host_grid_auto_rows = style.grid_auto_rows.clone();
-                let host_grid_auto_column_calcs = style.grid_calc_expressions[2].clone();
-                let host_grid_auto_row_calcs = style.grid_calc_expressions[3].clone();
+                let host_grid_auto_columns = &style.grid_auto_columns;
+                let host_grid_auto_rows = &style.grid_auto_rows;
+                let host_grid_auto_column_calcs = &style.grid_calc_expressions[2];
+                let host_grid_auto_row_calcs = &style.grid_calc_expressions[3];
                 let (host_overflow_x, host_overflow_y) =
                     crate::style::computed_overflow_axes(style);
                 let settle_pseudo = |pseudo: &mut crate::LayoutStyle| {
@@ -6550,13 +6564,13 @@ fn layout_dom_once(
                     );
                     pseudo.font_weight = Some(weight.to_string());
                     if pseudo.font_family.is_none() {
-                        pseudo.font_family = host_family.clone();
+                        pseudo.font_family = host_family.cloned();
                     }
                     if pseudo.font_optical_sizing.is_none() {
                         pseudo.font_optical_sizing = host_optical_sizing;
                     }
                     if pseudo.font_variation_settings.is_none() {
-                        pseudo.font_variation_settings = host_variation_settings.clone();
+                        pseudo.font_variation_settings = host_variation_settings.cloned();
                     }
                     if let Some(expression) = pseudo.line_height_expression.as_deref() {
                         if let Some(resolved) = crate::style::resolve_contextual_length(
@@ -9022,6 +9036,12 @@ fn apply_full_span_column_subgrids<F>(
 where
     F: FnMut(&mut TaffyTree<usize>, taffy::NodeId) -> Option<f32>,
 {
+    if !styles
+        .values()
+        .any(|style| style.display == crate::Display::Grid)
+    {
+        return false;
+    }
     let taffy_by_dom: HashMap<NodeId, taffy::NodeId> =
         id_map.iter().map(|(taffy, dom)| (*dom, *taffy)).collect();
     let mut plans = Vec::new();
@@ -9635,6 +9655,9 @@ fn apply_float_continuations(
     styles: &HashMap<NodeId, crate::LayoutStyle>,
     ifc_items: &IfcRegistry,
 ) -> bool {
+    if ifc_items.float_continuations.is_empty() {
+        return false;
+    }
     let reverse: HashMap<NodeId, taffy::NodeId> =
         id_map.iter().map(|(&taffy, &dom)| (dom, taffy)).collect();
     let Some(root) = id_map
@@ -10006,6 +10029,12 @@ fn apply_table_cell_block_alignment(
     id_map: &HashMap<taffy::NodeId, NodeId>,
     styles: &HashMap<NodeId, crate::LayoutStyle>,
 ) -> bool {
+    if !styles
+        .values()
+        .any(|style| style.internal_flex_container)
+    {
+        return false;
+    }
     let mut changed = false;
     for (&node, &dom_id) in id_map {
         let Some(style) = styles.get(&dom_id) else {
@@ -10126,6 +10155,9 @@ fn wrap_overflowing_inline_blocks(
     id_map: &HashMap<taffy::NodeId, NodeId>,
     styles: &HashMap<NodeId, crate::LayoutStyle>,
 ) -> bool {
+    if !styles.values().any(|style| style.is_inline_block) {
+        return false;
+    }
     let repairs: Vec<taffy::NodeId> = nowrap_inline_block_rows(taffy_tree, id_map, styles)
         .into_iter()
         .filter(|&node| {
@@ -10167,6 +10199,12 @@ fn repair_intrinsic_column_flex_negative_margins(
     id_map: &HashMap<taffy::NodeId, NodeId>,
     styles: &HashMap<NodeId, crate::LayoutStyle>,
 ) -> bool {
+    if !styles
+        .values()
+        .any(|style| style.display == crate::Display::Flex)
+    {
+        return false;
+    }
     let mut repairs = Vec::new();
 
     for (&node, &dom_id) in id_map {
@@ -11685,6 +11723,9 @@ fn apply_fit_content_widths<F>(
 where
     F: FnMut(&mut TaffyTree<usize>, taffy::NodeId, taffy::AvailableSpace) -> Option<f32>,
 {
+    if !styles.values().any(|style| style.width_fit_content) {
+        return false;
+    }
     struct Candidate {
         node: taffy::NodeId,
         available: f32,

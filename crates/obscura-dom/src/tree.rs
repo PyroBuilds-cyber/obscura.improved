@@ -2449,6 +2449,19 @@ impl DomTree {
         inner.nodes.len() - inner.free_list.len()
     }
 
+    /// Number of live element nodes. The cascade stores one style per element,
+    /// so this is the map capacity that does not over-reserve on text-heavy
+    /// trees.
+    pub fn element_count(&self) -> usize {
+        let inner = self.inner.borrow();
+        inner
+            .nodes
+            .iter()
+            .flatten()
+            .filter(|node| node.as_element().is_some())
+            .count()
+    }
+
     // Number of node slots (live plus freed), i.e. the same upper bound
     // descendants() uses to cap a tree walk. A well-formed subtree has at most
     // this many nodes, so it is a safe ceiling for iterative walkers that need a
