@@ -1,10 +1,11 @@
 //! Process containment for CLI workers.
 //!
 //! Windows workers are assigned to a job object with
-//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. `ScrapeWorker` and `ContainedChild`
-//! own the guard, so dropping the worker (including on pool shutdown or panic)
-//! closes the job and terminates the worker plus any descendants it created.
-//! Other platforms keep their existing `kill_on_drop` behavior.
+//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. `ContainedChild` owns the guard for
+//! both scrape and serve workers, so dropping the wrapper (including on pool
+//! shutdown or panic) closes the job and terminates the worker plus any
+//! descendants it created. Other platforms keep their existing `kill_on_drop`
+//! behavior.
 
 use std::process::ExitStatus;
 
@@ -119,10 +120,10 @@ impl ProcessJob {
 
 /// A spawned CLI worker that keeps its process-tree containment alive.
 ///
-/// `kill_on_drop` on the direct child is not enough for a serve worker: the
-/// worker can create its own children (render helpers, subprocess transports),
-/// and those outlive the direct child kill. This wrapper owns the job handle
-/// next to the child so dropping it closes both together.
+/// `kill_on_drop` on the direct child is not enough for a worker process: it
+/// can create its own children (render helpers, subprocess transports), and
+/// those outlive the direct child kill. This wrapper owns the job handle next
+/// to the child so dropping it closes both together.
 pub struct ContainedChild {
     child: Child,
     _job: Option<ProcessJob>,

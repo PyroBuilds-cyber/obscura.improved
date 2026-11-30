@@ -844,6 +844,9 @@ async fn supervise_worker(
             _ = tick.tick() => sample_handles = true,
         }
         if sample_handles {
+            if handle_baseline.is_none() {
+                handle_baseline = child.id().and_then(pool::handle_count);
+            }
             match (handle_baseline, child.id().and_then(pool::handle_count)) {
                 (Some(base), Some(now)) => {
                     if !handle_alarm && pool::handle_alarm_reached(base, now) {
@@ -854,7 +857,7 @@ async fn supervise_worker(
                         handle_alarm = true;
                     }
                 }
-                (Some(_), None) if !handle_sample_warned => {
+                (None, _) | (Some(_), None) if !handle_sample_warned => {
                     if child.try_wait().ok().flatten().is_none() {
                         tracing::warn!(
                             "could not sample handles for worker on port {}",
