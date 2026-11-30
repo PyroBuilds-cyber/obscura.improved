@@ -5388,9 +5388,14 @@ fn layout_dom_once(
 ) {
     let t1 = std::time::Instant::now();
     let mut matcher = tree.matcher();
+    let node_capacity = tree.len();
     let (mut styles, mut custom_properties, fresh_styles) = match retained {
         Some((retained, fresh)) => (retained.styles, retained.custom_properties, Some(fresh)),
-        None => (HashMap::new(), HashMap::new(), None),
+        None => (
+            HashMap::with_capacity(node_capacity),
+            HashMap::with_capacity(node_capacity),
+            None,
+        ),
     };
     let root_props = std::rc::Rc::new(HashMap::new());
     let empty_snapshot = crate::css::ContainerSnapshot::default();
@@ -5434,6 +5439,7 @@ fn layout_dom_once(
     );
     resolve_css_counters(tree, &mut styles);
     let cascade_time = t1.elapsed();
+    let mut phase = std::time::Instant::now();
     let (signature, query_stats) = evaluator.map_or_else(
         || (None, crate::css::ContainerQueryStats::default()),
         |evaluator| {
@@ -5477,7 +5483,7 @@ fn layout_dom_once(
         .into_iter()
         .find(|id| tree.with_node(*id, |node| node.is_element()).unwrap_or(false));
 
-    let mut rects = HashMap::new();
+    let mut rects = HashMap::with_capacity(node_capacity);
     let mut grid_overflow = HashMap::new();
     let mut inline_fragments = HashMap::new();
     let mut text_runs = HashMap::new();
@@ -5485,6 +5491,12 @@ fn layout_dom_once(
     // engine item index (they have no DOM id to key `rects` by).
     let mut anon_rects: HashMap<usize, Rect> = HashMap::new();
     let mut generated_rects: Vec<Option<Rect>> = Vec::new();
+    let mut inherit_time = std::time::Duration::ZERO;
+    let mut prep_time = std::time::Duration::ZERO;
+    let mut build_time = std::time::Duration::ZERO;
+    let mut first_layout_time = std::time::Duration::ZERO;
+    let mut taffy_time = std::time::Duration::ZERO;
+    let mut rects_time = std::time::Duration::ZERO;
     if let Some(root_id) = root {
         let initial_cb = initial_containing_block(viewport,
             styles.get(&root_id).map_or(0, |style| style.scrollbar_gutters));
@@ -6657,6 +6669,8 @@ fn layout_dom_once(
                 queue.push((child, inh.clone()));
             }
         }
+        inherit_time = phase.elapsed();
+        phase = std::time::Instant::now();
 
         // Root/body overflow propagated to the viewport leaves the source
         // element itself overflow-visible for Taffy and BFC decisions.
@@ -7083,8 +7097,10 @@ fn layout_dom_once(
 
         let deferred_cyclic_inline_sizes =
             defer_cyclic_flex_inline_sizes(tree, &mut styles, root_fs, vw, vh);
+        prep_time = phase.elapsed();
+        phase = std::time::Instant::now();
 
-        if let Some(taffy_root) = build(
+        let built = build(
             tree,
             root_id,
             &mut taffy_tree,
@@ -7093,7 +7109,9 @@ fn layout_dom_once(
             &mut engine,
             &mut ifc_items,
             &styles,
-        ) {
+        );
+        build_time = phase.elapsed();
+        if let Some(taffy_root) = built {
             // Taffy has no outer display type and only gives an auto-width
             // Block root the initial-containing-block width. CSS blockifies
             // Flex/Grid roots too, so supply the equivalent used width while
@@ -7615,7 +7633,9 @@ fn layout_dom_once(
                     table_index = group_end;
                 }
 
+                let taffy_start = std::time::Instant::now();
                 let _ = taffy_tree.compute_layout_with_measure_context(taffy_root, available, &mut measure);
+                first_layout_time = taffy_start.elapsed();
                 if deferred_cyclic_inline_sizes.is_empty()
                     && apply_fit_content_widths(
                         &mut taffy_tree,
@@ -7757,6 +7777,7 @@ fn layout_dom_once(
                     let _ =
                         taffy_tree.compute_layout_with_measure_context(taffy_root, available, &mut measure);
                 }
+                taffy_time = taffy_start.elapsed();
             }
             #[cfg(not(feature = "paint"))]
             {
@@ -7890,6 +7911,7 @@ fn layout_dom_once(
                 &ifc_items.generated,
                 &mut styles,
             );
+            let rects_start = std::time::Instant::now();
             let generated_nodes: HashMap<taffy::NodeId, usize> = ifc_items
                 .generated
                 .iter()
@@ -7914,6 +7936,7 @@ fn layout_dom_once(
             inline_fragments = synthesize_ordinary_inline_fragments(&mut rects, &styles, &engine);
             synthesize_row_rects(tree, &styles, &mut rects);
             synthesize_flattened_inline_rects(tree, &mut rects, &styles, &text_runs, &engine);
+            rects_time = rects_start.elapsed();
         }
     }
     sync_positioned_pseudo_percentage_padding(&rects, &mut styles);
@@ -8104,6 +8127,20 @@ fn layout_dom_once(
             })
         })
         .collect();
+
+    if std::env::var_os("OBSCURA_RENDER_TIMING").is_some() {
+        eprintln!(
+            "[timing] layout_phases styled={} inherit={:?} prep={:?} build={:?} first_taffy={:?} taffy_repairs={:?} rects={:?} total={:?}",
+            styles.len(),
+            inherit_time,
+            prep_time,
+            build_time,
+            first_layout_time,
+            taffy_time,
+            rects_time,
+            t1.elapsed(),
+        );
+    }
 
     (
         DomLayout {

@@ -439,19 +439,27 @@ pub(crate) fn apply_color_scheme_declarations_from(
 }
 
 pub(crate) fn apply_declarations_with_locked_color_scheme(style: &mut LayoutStyle, css: &str) {
-    for raw in split_declarations(css) {
+    walk_declarations(css, |raw| {
         let decl = raw.trim();
         if decl.is_empty() {
-            continue;
+            return;
         }
         let Some((name, value)) = decl.split_once(':') else {
-            continue;
+            return;
         };
-        let name = name.trim().to_ascii_lowercase();
-        if name != "color-scheme" {
-            apply_value(style, &name, value.trim());
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("color-scheme") {
+            return;
         }
-    }
+        // Stylesheet declarations are overwhelmingly already lowercase. Only
+        // pay for a new string when CSS's case-insensitive property name needs
+        // normalizing; the value parser indexes by lowercase name.
+        if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            apply_value(style, &name.to_ascii_lowercase(), value.trim());
+        } else {
+            apply_value(style, name, value.trim());
+        }
+    });
 }
 
 pub(crate) fn apply_animation_declarations(style: &mut LayoutStyle, css: &str) {
@@ -511,8 +519,7 @@ fn apply_color_scheme(style: &mut LayoutStyle, value: &str, inherited_scheme: bo
 /// (`content: "a; b"`) routinely contains a literal semicolon that is not a
 /// declaration separator; splitting on every `;` blindly corrupts the
 /// declaration into two malformed halves and silently drops it.
-pub(crate) fn split_declarations(css: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
+fn walk_declarations<'a>(css: &'a str, mut visit: impl FnMut(&'a str)) {
     let mut depth = 0i32;
     let mut in_quote: Option<char> = None;
     let mut start = 0;
@@ -533,13 +540,18 @@ pub(crate) fn split_declarations(css: &str) -> Vec<&str> {
             '(' | '{' => depth += 1,
             ')' | '}' => depth = (depth - 1).max(0),
             ';' if depth == 0 => {
-                parts.push(&css[start..i]);
+                visit(&css[start..i]);
                 start = i + 1;
             }
             _ => {}
         }
     }
-    parts.push(&css[start..]);
+    visit(&css[start..]);
+}
+
+pub(crate) fn split_declarations(css: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    walk_declarations(css, |part| parts.push(part));
     parts
 }
 
