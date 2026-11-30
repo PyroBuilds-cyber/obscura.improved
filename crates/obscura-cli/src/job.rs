@@ -86,11 +86,11 @@ impl ProcessJob {
             }
         };
         let Some(pid) = child.id() else {
-            tracing::warn!("could not assign exited scrape worker to a job object");
+            tracing::warn!("could not assign an exited worker to a job object");
             return None;
         };
         if let Err(error) = job.assign_pid(pid) {
-            tracing::warn!("could not assign scrape worker {} to a job object: {}", pid, error);
+            tracing::warn!("could not assign worker {} to a job object: {}", pid, error);
             return None;
         }
         Some(job)
@@ -129,6 +129,10 @@ pub struct ContainedChild {
 }
 
 impl ContainedChild {
+    /// The child can execute briefly between `spawn` and job assignment. Do not
+    /// hand it work that creates descendants until this returns. Serve workers
+    /// only bind a port here and scrape workers wait for stdin, so neither
+    /// processes client work before the job owns it.
     pub fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
         let child = command.kill_on_drop(true).spawn()?;
         let job = ProcessJob::for_child(&child);
@@ -137,6 +141,14 @@ impl ContainedChild {
 
     pub fn id(&self) -> Option<u32> {
         self.child.id()
+    }
+
+    pub fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
+        self.child.stdin.take()
+    }
+
+    pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        self.child.stdout.take()
     }
 
     pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
@@ -163,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn contained_child_spawn_assigns_and_reaps_a_job() {
+    fn contained_child_spawns_with_a_job_and_reaps_after_kill() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()

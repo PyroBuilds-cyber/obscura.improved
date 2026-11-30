@@ -42,6 +42,15 @@ impl RecyclePolicy {
     }
 }
 
+/// A worker generation triggers the handle-leak alarm only when the current
+/// count is above the absolute floor and has grown enough over its startup
+/// baseline. This is deliberately not a recycle policy.
+pub fn handle_alarm_reached(baseline: u32, now: u32) -> bool {
+    const ABSOLUTE_FLOOR: u32 = 4096;
+    const GROWTH: u32 = 2048;
+    now >= ABSOLUTE_FLOOR && now.saturating_sub(baseline) >= GROWTH
+}
+
 /// Open kernel handles on Windows, open file descriptors on Linux. Used by
 /// the serve supervisor to warn when a long-lived worker accumulates handles.
 pub fn handle_count(pid: u32) -> Option<u32> {
@@ -287,6 +296,17 @@ mod tests {
     #[test]
     fn handle_count_of_self_is_readable() {
         assert!(handle_count(std::process::id()).unwrap() > 0);
+    }
+
+    #[test]
+    fn handle_alarm_requires_floor_and_growth() {
+        assert!(!handle_alarm_reached(0, 4095));
+        assert!(!handle_alarm_reached(2049, 4096));
+        assert!(!handle_alarm_reached(4096, 4096));
+        assert!(!handle_alarm_reached(3000, 5047));
+        assert!(handle_alarm_reached(2048, 4096));
+        assert!(handle_alarm_reached(0, 4096));
+        assert!(handle_alarm_reached(3000, 5048));
     }
 
     #[test]

@@ -26,7 +26,7 @@
 | 1.3 — No-JS fast path | **Landed, gated** | `Page::set_lazy_js(true)` keeps a script/frame-free document in native DOM state and skips `init_js`; `fetch`/`scrape` enable it only without eval, screenshot, or Markdown. `<script>`/`<iframe>`/`<frame>`/`<meta http-equiv=refresh>` opt back in; `OBSCURA_LAZY_JS=0` restores eager init. 24-page wall: c1 0.238 → 0.042 s (5.69×), c4 0.112 → 0.053 s (2.09×). 96-page process-tree profile: c1 CPU −92.0%, peak RSS −44.1%; c4 CPU −90.3%, peak RSS −56.7%. Parity: static/scripted text, HTML, Markdown, `scrape --eval`, meta refresh; lazy tests 2/2. |
 | 1.4 — Settle policy | Not started | Requires a correctness corpus for hydration timers before changing the 150 ms quiet window. |
 | 2.3 — Connection pool | **Reverted, not justified** | Fresh-eyes HTTPS crawl (16 same-origin pages, document+CSS+JS = 48 requests, 6 interleaved rounds) at c1/c2: HEAD already reused one connection per worker (median accepts 1 at c1, 2 at c2; wall 0.358/0.275 s, CPU 0.180/0.164 s). The pooled per-navigation build matched accepts but was 13–16 ms slower and reset cookies/localStorage per URL. The earlier 12→1 A/B compared against an intermediate per-navigation rebuild, not HEAD. Pool API and per-nav rebuild removed; worker session semantics restored. |
-| 2.1 — Worker hardening (error isolation + containment) | **Landed, verified; warm spares remain** | Worker responses now carry `errorKind`; a valid navigation/protocol error releases the healthy worker, a stdin/stdout/EOF/malformed-response failure terminates it and retries the page once, and a timeout terminates without retry. The 64-page recycle counts page-level errors. Scrape workers and multi-worker `serve` children, including respawned and recycled replacements, are assigned to a Windows kill-on-close job object; job tests 3/3 and a guarded scrape smoke 2/2. A forced balancer kill with two live workers left both worker PIDs gone. Tests: worker navigation 12/12, readiness 4/4, CLI unit 1/1, scrape retry regression 1/1 (`test-fault-injection` makes the first worker exit on navigation and asserts one fresh-worker retry). Branch smoke: navigation error + next page reused one worker PID; killed worker retried and returned `Slow OK` in 2.208 s; 2 s timeout made exactly one HTTP request and returned `timeout`. A serve supervisor now samples worker handle counts every 2 s and warns once per generation when the count grows 2048 over baseline and reaches 4096. Warm spares remain. |
+| 2.1 — Worker hardening (error isolation + containment) | **Landed, verified; warm spares remain** | Worker responses now carry `errorKind`; a valid navigation/protocol error releases the healthy worker, a stdin/stdout/EOF/malformed-response failure terminates it and retries the page once, and a timeout terminates without retry. The 64-page recycle counts page-level errors. Scrape workers and multi-worker `serve` children, including respawned and recycled replacements, share one `ContainedChild` wrapper that owns a Windows kill-on-close job object; CLI suite 144/144, guarded scrape smoke 2/2, and a forced balancer kill left both worker PIDs gone. Tests: worker navigation 12/12, readiness 4/4, CLI unit 1/1, scrape retry regression 1/1 (`test-fault-injection` makes the first worker exit on navigation and asserts one fresh-worker retry). Branch smoke: navigation error + next page reused one worker PID; killed worker retried and returned `Slow OK` in 2.208 s; 2 s timeout made exactly one HTTP request and returned `timeout`. A serve supervisor now samples worker handle counts every 2 s and warns once per generation when the count grows 2048 over baseline and reaches 4096. Warm spares remain. |
 | 2.2, 2.4, 3–6 | Not started | Isolate strategy, adaptive concurrency, parser/DOM, layout/raster, serialization, storage/startup. |
 
 **Checks run:** release build with `--features render`; worker session/isolation suite 12/12 (Phase 2.1 added the typed protocol-error case); worker readiness 4/4; CLI worker-classification unit 1/1; browser `isolated_copy` 1/1 and `connection_copy` 1/1; CDP capture gates 4/4; MCP capture test with `--features render` 1/1; earlier full CDP 212/212, MCP 58/58, browser screenshot 3/3 and JS retained-body 3/3. Phase 1.3 also ran: release build with render, browser lazy-JS test 1/1, worker navigation 11/11, worker readiness 4/4, and fetch/scrape parity on static, scripted, HTML, Markdown and eval fixtures. Full browser library is 209/213 under `cargo test --test-threads=1`: four cases depend on `OBSCURA_ALLOW_PRIVATE_NETWORK`/timing and pass individually; they are test-process isolation issues, not capture failures. Full `obscura-net` is 161/162 for the same reason (the custom-CA case passes alone). `cargo nextest` is not installed, so the suite is run with serial `cargo test`. Scrape job containment: 2/2 unit tests, guarded scrape smoke 2/2 with 0 errors, verbose assignment check clean. Retry regression: `cargo test --release -p obscura-cli --test scrape_retry --features render,test-fault-injection` 1/1.
@@ -127,26 +127,29 @@ mid-navigation produced one transport failure, a replacement worker, and `Slow O
 did not retry. Tests: worker navigation 12/12, readiness 4/4, CLI classification unit
 1/1.
 
-**Landed (2026-11-28), scrape containment:** each `ScrapeWorker` now owns a Windows job
-object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; the worker is assigned after spawn.
-Dropping the worker closes the job and terminates it plus descendants instead of relying
-only on the direct-child `kill_on_drop`. Creation and kill-on-close tests pass 2/2; a
-guarded two-URL scrape returns 2/2 with zero errors, and a verbose one-URL scrape emits
-no assignment warning. Job creation or assignment failure is logged and falls back to
-`kill_on_drop`; it is not silently treated as protected.
+**Landed (2026-11-28), scrape containment:** `ScrapeWorker` now owns a
+`ContainedChild` wrapper around a Windows job object with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; the worker is assigned after spawn. Dropping the
+wrapper closes the job and terminates it plus descendants instead of relying only on the
+direct-child `kill_on_drop`. Creation and kill-on-close tests pass; a guarded two-URL
+scrape returns 2/2 with zero errors, and a verbose one-URL scrape emits no assignment
+warning. Job creation or assignment failure is logged and falls back to `kill_on_drop`;
+it is not silently treated as protected. The same wrapper now serves both scrape and
+serve workers.
 
 **Landed (2026-11-30), serve containment:** every multi-worker `serve` child now spawns
 through `ContainedChild`, which owns the same kill-on-close job. The initial workers,
 workers respawned after an unexpected exit, and recycled replacements all use that path.
 A forced `TerminateProcess` of the balancer with two live workers left both worker PIDs
-terminated. Unit tests for the wrapper plus the existing job tests pass 3/3.
+terminated. CLI suite 144/144, including the wrapper, sampler and alarm boundaries.
 
 **Landed (2026-11-30), handle-leak alarm:** each serve supervisor samples its worker's
 handle count every 2 s (Windows kernel handles, Linux open file descriptors) and logs one
 warning per worker generation when the count is at least 4096 and has grown by 2048 over
 the startup baseline. This is an alarm, not a recycle; a busy worker may legitimately open
-handles. The baseline resets on respawn and recycle. `handle_count_of_self_is_readable`
-covers the sampler; the CLI suite is 143/143.
+handles. The baseline resets on respawn and recycle. `handle_count_of_self_is_readable` covers
+the sampler and `handle_alarm_requires_floor_and_growth` covers both boundaries; the CLI
+suite is 144/144.
 
 **Remaining:** warm-spare workers. The serve smoke verifies direct worker children, not a
 separately counted grandchild tree.

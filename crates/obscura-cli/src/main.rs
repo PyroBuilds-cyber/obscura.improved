@@ -9,7 +9,7 @@ mod pool;
 use clap::{Parser, Subcommand};
 use obscura_browser::{BrowserContext, Page};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command as TokioCommand};
+use tokio::process::{ChildStdin, ChildStdout, Command as TokioCommand};
 use tokio::time::{timeout, Duration};
 
 #[derive(Parser)]
@@ -723,13 +723,6 @@ async fn wait_for_serve_worker(
 /// event to wait on; the connection limit also wakes it directly).
 const RECYCLE_POLL: Duration = Duration::from_secs(2);
 
-/// Warn when a worker's handle count has grown by this much over its startup
-/// baseline and is above the absolute floor. This is an alarm, not a recycle:
-/// a busy worker can legitimately open many handles, but sustained growth on a
-/// long-lived process is the leak signal the orchestration notes ask for.
-const HANDLE_ALARM_GROWTH: u32 = 2048;
-const HANDLE_ALARM_ABSOLUTE: u32 = 4096;
-
 fn free_port() -> std::io::Result<u16> {
     Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
 }
@@ -820,6 +813,7 @@ async fn supervise_worker(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut handle_baseline = child.id().and_then(pool::handle_count);
     let mut handle_alarm = false;
+    let mut handle_sample_warned = false;
     loop {
         while drains.try_join_next().is_some() {}
         let worker = slot.current();
@@ -843,23 +837,33 @@ async fn supervise_worker(
                 child = replacement;
                 handle_baseline = child.id().and_then(pool::handle_count);
                 handle_alarm = false;
+                handle_sample_warned = false;
                 continue;
             }
             _ = slot.wake.notified() => {}
             _ = tick.tick() => sample_handles = true,
         }
         if sample_handles {
-            if let (Some(base), Some(now)) = (handle_baseline, child.id().and_then(pool::handle_count)) {
-                if !handle_alarm
-                    && now >= HANDLE_ALARM_ABSOLUTE
-                    && now.saturating_sub(base) >= HANDLE_ALARM_GROWTH
-                {
-                    tracing::warn!(
-                        "worker on port {} handle count {} (baseline {}, growth {})",
-                        worker.port, now, base, now - base
-                    );
-                    handle_alarm = true;
+            match (handle_baseline, child.id().and_then(pool::handle_count)) {
+                (Some(base), Some(now)) => {
+                    if !handle_alarm && pool::handle_alarm_reached(base, now) {
+                        tracing::warn!(
+                            "worker on port {} handle count {} (baseline {}, growth {})",
+                            worker.port, now, base, now - base
+                        );
+                        handle_alarm = true;
+                    }
                 }
+                (Some(_), None) if !handle_sample_warned => {
+                    if child.try_wait().ok().flatten().is_none() {
+                        tracing::warn!(
+                            "could not sample handles for worker on port {}",
+                            worker.port
+                        );
+                        handle_sample_warned = true;
+                    }
+                }
+                _ => {}
             }
         }
         if !policy.enabled() {
@@ -904,6 +908,7 @@ async fn supervise_worker(
         let retired = std::mem::replace(&mut child, next);
         handle_baseline = child.id().and_then(pool::handle_count);
         handle_alarm = false;
+        handle_sample_warned = false;
         drop(permit);
         drains.spawn(drain_worker(retired, old, drain_timeout, stop.clone()));
     }
@@ -2177,8 +2182,7 @@ impl WorkerRequestError {
 }
 
 struct ScrapeWorker {
-    child: Child,
-    _job: Option<job::ProcessJob>,
+    child: job::ContainedChild,
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     served: usize,
@@ -2253,7 +2257,8 @@ fn spawn_scrape_worker(
     obey_robots: bool,
     user_agent: Option<&str>,
 ) -> Result<ScrapeWorker, String> {
-    let mut child = TokioCommand::new(worker_path)
+    let mut command = TokioCommand::new(worker_path);
+    command
         .kill_on_drop(true)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -2261,21 +2266,17 @@ fn spawn_scrape_worker(
         .env("OBSCURA_PROXY", proxy.unwrap_or(""))
         .env("OBSCURA_STEALTH", if stealth { "1" } else { "" })
         .env("OBSCURA_OBEY_ROBOTS", if obey_robots { "1" } else { "" })
-        .env("OBSCURA_USER_AGENT", user_agent.unwrap_or(""))
-        .spawn()
+        .env("OBSCURA_USER_AGENT", user_agent.unwrap_or(""));
+    let mut child = job::ContainedChild::spawn(&mut command)
         .map_err(|error| format!("Failed to spawn worker: {error}"))?;
-    let job = job::ProcessJob::for_child(&child);
     let stdin = child
-        .stdin
-        .take()
+        .take_stdin()
         .ok_or_else(|| "Failed to open worker stdin".to_string())?;
     let stdout = child
-        .stdout
-        .take()
+        .take_stdout()
         .ok_or_else(|| "Failed to open worker stdout".to_string())?;
     Ok(ScrapeWorker {
         child,
-        _job: job,
         stdin,
         reader: BufReader::new(stdout),
         served: 0,

@@ -106,12 +106,12 @@ fixture with the release binary; no throughput percentage is claimed.
 
 ### Scrape worker job containment
 
-**Change:** each `ScrapeWorker` owns a Windows job object configured with
-`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and assigned to the worker PID after spawn. Dropping
-the worker closes the job, so the direct child and its descendants are terminated even if
-the pool is dropped or panics. Unix keeps the existing `kill_on_drop` behavior. Job
-creation or assignment failure logs a warning and falls back to `kill_on_drop`; it is not
-treated as protected.
+**Change:** each `ScrapeWorker` owns a `ContainedChild` wrapper around a Windows job
+object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and assigned to the worker PID
+after spawn. Dropping the wrapper closes the job, so the direct child and its descendants
+are terminated even if the pool is dropped or panics. Unix keeps the existing
+`kill_on_drop` behavior. Job creation or assignment failure logs a warning and falls back
+to `kill_on_drop`; it is not treated as protected. Serve workers use the same wrapper.
 
 **Evidence:**
 
@@ -121,12 +121,12 @@ treated as protected.
 | Assigned live child is reaped after job close, unit test | 1/1 |
 | Guarded local scrape, two fixture URLs | 2/2 results, 0 task errors |
 | Verbose guarded scrape, assignment warning check | exit 0, no warning |
-| Release build with render | success, 4m13s |
+| CLI suite after unifying scrape and serve ownership | 144/144 |
 
 Command for the focused tests:
 
 ```text
-cargo test --release -p obscura-cli --bin obscura --features render job::tests
+cargo nextest run --release -p obscura-cli --features render,stealth job::tests
 ```
 
 This is a containment correctness gate, not a performance benchmark. The kill-on-close
@@ -149,6 +149,7 @@ kills the worker plus descendants.
 | Assigned live child is reaped after job close, unit test | 1/1 |
 | `ContainedChild` spawn, job ownership and reap, unit test | 1/1 |
 | Forced `TerminateProcess` of a two-worker balancer | both worker PIDs gone within the 5 s bound |
+| Guarded two-URL scrape through the unified wrapper | 2/2 results, 0 task errors |
 
 Command for the focused tests:
 
@@ -169,9 +170,10 @@ emitted per worker generation when the count reaches 4096 and has grown by at le
 over the startup baseline. The baseline resets on respawn and recycle. This is an alarm,
 not a recycle policy: a busy worker can legitimately open many handles.
 
-**Evidence:** `pool::tests::handle_count_of_self_is_readable` passes, and the full
-`obscura-cli` package suite is **143/143**. No threshold-crossing live workload was run;
-the alarm path is a threshold check around a tested sampler.
+**Evidence:** `pool::tests::handle_count_of_self_is_readable` and
+`pool::tests::handle_alarm_requires_floor_and_growth` pass, and the full `obscura-cli`
+package suite is **144/144**. The boundary test covers 4095/4096 and growth of
+2047/2048; no threshold-crossing live workload was run.
 
 ## Meta-refresh gate
 
