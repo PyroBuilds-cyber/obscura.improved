@@ -3805,8 +3805,20 @@ impl Page {
             if self.render_intent() {
                 self.queue_pending_render_resources();
             }
-            if !self.advance_frames().await {
-                break;
+            let advanced = self.advance_frames().await;
+            // A timer, WebSocket handler, or other page task can navigate
+            // during the settle. Follow it here, as a browser would, instead
+            // of returning the abandoned challenge or interstitial document
+            // (DDoS-Guard's redirect arrives this way after its WebSocket
+            // reply, #925).
+            match self.process_pending_navigation().await {
+                Ok(true) => {}
+                Ok(false) if !advanced => break,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!("page-initiated navigation failed during settle: {error}");
+                    break;
+                }
             }
         }
         #[cfg(feature = "render")]
@@ -3868,6 +3880,9 @@ impl Page {
                 tokio::time::sleep(std::time::Duration::from_millis(slice - spent)).await;
             }
             self.advance_frames().await;
+            if let Err(error) = self.process_pending_navigation().await {
+                tracing::warn!("page-initiated navigation failed during settle: {error}");
+            }
         }
     }
 

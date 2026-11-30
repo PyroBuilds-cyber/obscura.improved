@@ -94,6 +94,17 @@ fn spawn_ws_server() -> (SocketAddr, Arc<Mutex<ServerLog>>) {
                         "/drop" => {
                             drop(ws);
                         }
+                        "/challenge" => {
+                            while let Some(Ok(message)) = ws.next().await {
+                                if message.to_text().ok() == Some("ready") {
+                                    let reply = serde_json::json!({
+                                        "code": "window.DDG={ok:true};location.replace('/passed');"
+                                    })
+                                    .to_string();
+                                    let _ = ws.send(Message::text(reply)).await;
+                                }
+                            }
+                        }
                         "/greet" => {
                             let _ = ws.send(Message::text("welcome")).await;
                             while let Some(Ok(_)) = ws.next().await {}
@@ -141,6 +152,52 @@ fn spawn_ws_server() -> (SocketAddr, Arc<Mutex<ServerLog>>) {
 
 /// Serves one HTML page that sets a cookie, so the socket has an origin and a
 /// cookie to carry.
+/// A DDoS-Guard-shaped page: an inline script mutates the body, opens a
+/// WebSocket, and only redirects after the server's JavaScript reply runs.
+fn spawn_challenge_page(ws_addr: SocketAddr) -> (String, String) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]);
+            let path = head
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let body = if path.starts_with("/passed") {
+                "<!doctype html><html><body>passed</body></html>".to_string()
+            } else {
+                format!(
+                    "<!doctype html><html><body><script>\
+                     document.body.insertAdjacentText('afterbegin','checking');\
+                     window.__steps = [];\
+                     const ws = new WebSocket('ws://{ws_addr}/challenge');\
+                     ws.onopen = () => {{ window.__steps.push('open'); ws.send('ready'); }};\
+                     ws.onerror = () => window.__steps.push('error');\
+                     ws.onmessage = (event) => {{\
+                       window.__steps.push('message');\
+                       try {{ eval(JSON.parse(event.data).code); }}\
+                       catch (error) {{ window.__steps.push(error.name); }}\
+                     }};\
+                     </script></body></html>"
+                )
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        }
+    });
+    (format!("http://{addr}/"), format!("http://{addr}/passed"))
+}
+
 fn spawn_http_page() -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -219,6 +276,38 @@ const RECORD: &str = r#"
     };
     return true;
 "#;
+
+#[tokio::test(flavor = "current_thread")]
+async fn ddos_guard_style_challenge_completes_after_the_websocket_reply() {
+    let (ws_addr, _server) = spawn_ws_server();
+    let (url, passed) = spawn_challenge_page(ws_addr);
+    let context = Arc::new(BrowserContext::with_storage_and_network(
+        "challenge".to_string(),
+        None,
+        false,
+        None,
+        None,
+        true,
+    ));
+    let mut page = Page::new("challenge-page".to_string(), context);
+    page.navigate(&url).await.unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline && page.url_string() != passed {
+        page.settle(100).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        page.url_string(),
+        passed,
+        "the WebSocket reply must run the redirect: {}",
+        page.evaluate("JSON.stringify({steps: window.__steps, ddg: typeof window.DDG})")
+    );
+    assert_eq!(
+        page.evaluate("document.body.innerText.trim()"),
+        serde_json::json!("passed")
+    );
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn open_fires_only_after_a_real_handshake_and_messages_round_trip() {
