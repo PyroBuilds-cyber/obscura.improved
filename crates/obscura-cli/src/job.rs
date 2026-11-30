@@ -1,10 +1,12 @@
-//! Process containment for scrape workers.
+//! Process containment for CLI workers.
 //!
 //! Windows workers are assigned to a job object with
-//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The `ScrapeWorker` owns the guard, so
-//! dropping the worker (including on pool shutdown or panic) closes the job
-//! and terminates the worker plus any descendants it created. Other platforms
-//! keep their existing `kill_on_drop` behavior.
+//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. `ScrapeWorker` and `ContainedChild`
+//! own the guard, so dropping the worker (including on pool shutdown or panic)
+//! closes the job and terminates the worker plus any descendants it created.
+//! Other platforms keep their existing `kill_on_drop` behavior.
+
+use std::process::ExitStatus;
 
 use tokio::process::Child;
 
@@ -115,6 +117,41 @@ impl ProcessJob {
     }
 }
 
+/// A spawned CLI worker that keeps its process-tree containment alive.
+///
+/// `kill_on_drop` on the direct child is not enough for a serve worker: the
+/// worker can create its own children (render helpers, subprocess transports),
+/// and those outlive the direct child kill. This wrapper owns the job handle
+/// next to the child so dropping it closes both together.
+pub struct ContainedChild {
+    child: Child,
+    _job: Option<ProcessJob>,
+}
+
+impl ContainedChild {
+    pub fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
+        let child = command.kill_on_drop(true).spawn()?;
+        let job = ProcessJob::for_child(&child);
+        Ok(Self { child, _job: job })
+    }
+
+    pub fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    pub async fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.child.wait().await
+    }
+
+    pub async fn kill(&mut self) -> std::io::Result<()> {
+        self.child.kill().await
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -123,6 +160,27 @@ mod tests {
     #[test]
     fn creates_a_kill_on_close_job() {
         assert!(ProcessJob::new().is_ok());
+    }
+
+    #[test]
+    fn contained_child_spawn_assigns_and_reaps_a_job() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 30 127.0.0.1 > nul"]);
+            let mut child = ContainedChild::spawn(&mut command).expect("contained spawn");
+            assert!(child._job.is_some(), "contained child must own a job");
+            assert!(child.id().is_some());
+            assert!(child.try_wait().unwrap().is_none());
+            child.kill().await.expect("kill contained child");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+                .await
+                .expect("contained child should be reaped")
+                .expect("contained child wait");
+        });
     }
 
     #[test]

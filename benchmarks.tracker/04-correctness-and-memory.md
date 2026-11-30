@@ -131,8 +131,47 @@ cargo test --release -p obscura-cli --bin obscura --features render job::tests
 
 This is a containment correctness gate, not a performance benchmark. The kill-on-close
 test verifies that a live assigned child is reaped after the job handle closes; it does
-not separately count grandchildren in a live process tree, and serve children are not
-covered by this change yet.
+not separately count grandchildren in a live process tree.
+
+### Serve worker job containment
+
+**Change:** multi-worker `serve` now spawns every worker through `ContainedChild`, which
+owns the same kill-on-close job as `ScrapeWorker`. Initial workers, workers respawned
+after an unexpected exit, and recycled replacements all use that wrapper. Dropping the
+wrapper, including when the balancer is terminated without unwinding, closes the job and
+kills the worker plus descendants.
+
+**Evidence:**
+
+| Gate | Result |
+|---|---:|
+| Job object creation, unit test | 1/1 |
+| Assigned live child is reaped after job close, unit test | 1/1 |
+| `ContainedChild` spawn, job ownership and reap, unit test | 1/1 |
+| Forced `TerminateProcess` of a two-worker balancer | both worker PIDs gone within the 5 s bound |
+
+Command for the focused tests:
+
+```text
+cargo nextest run --release -p obscura-cli --features render,stealth job::tests
+```
+
+The forced-kill smoke started `obscura serve --workers 2`, read the two direct worker
+PIDs, killed the balancer with `Stop-Process -Force`, and polled until both workers were
+absent. This is a containment correctness check, not a performance benchmark. It does not
+separately count grandchildren created by a serve worker.
+
+### Serve worker handle-leak alarm
+
+**Change:** each serve supervisor samples its worker's handle count every 2 s. Windows
+uses `GetProcessHandleCount`; Linux counts `/proc/<pid>/fd` entries. A single warning is
+emitted per worker generation when the count reaches 4096 and has grown by at least 2048
+over the startup baseline. The baseline resets on respawn and recycle. This is an alarm,
+not a recycle policy: a busy worker can legitimately open many handles.
+
+**Evidence:** `pool::tests::handle_count_of_self_is_readable` passes, and the full
+`obscura-cli` package suite is **143/143**. No threshold-crossing live workload was run;
+the alarm path is a threshold check around a tested sampler.
 
 ## Meta-refresh gate
 

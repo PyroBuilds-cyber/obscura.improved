@@ -701,7 +701,7 @@ async fn run_cli() -> anyhow::Result<()> {
 }
 
 async fn wait_for_serve_worker(
-    child: &mut tokio::process::Child,
+    child: &mut job::ContainedChild,
     port: u16,
     deadline: tokio::time::Instant,
 ) -> anyhow::Result<()> {
@@ -723,6 +723,13 @@ async fn wait_for_serve_worker(
 /// event to wait on; the connection limit also wakes it directly).
 const RECYCLE_POLL: Duration = Duration::from_secs(2);
 
+/// Warn when a worker's handle count has grown by this much over its startup
+/// baseline and is above the absolute floor. This is an alarm, not a recycle:
+/// a busy worker can legitimately open many handles, but sustained growth on a
+/// long-lived process is the leak signal the orchestration notes ask for.
+const HANDLE_ALARM_GROWTH: u32 = 2048;
+const HANDLE_ALARM_ABSOLUTE: u32 = 4096;
+
 fn free_port() -> std::io::Result<u16> {
     Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
 }
@@ -736,7 +743,7 @@ async fn respawn_worker(
     make_cmd: &WorkerCommand,
     max_connections: Option<usize>,
     stop: &tokio::sync::watch::Receiver<()>,
-) -> Option<tokio::process::Child> {
+) -> Option<job::ContainedChild> {
     loop {
         // ponytail: fixed retry bounds crash loops; add backoff if
         // persistently failing worker configurations need it.
@@ -751,7 +758,8 @@ async fn respawn_worker(
                 continue;
             }
         };
-        match make_cmd(port).spawn() {
+        let mut command = make_cmd(port);
+        match job::ContainedChild::spawn(&mut command) {
             Ok(mut replacement) => {
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
                 match wait_for_serve_worker(&mut replacement, port, deadline).await {
@@ -770,7 +778,7 @@ async fn respawn_worker(
 /// Let a replaced worker finish its live connections, then kill it. On
 /// shutdown it is stopped like the active workers.
 async fn drain_worker(
-    mut child: tokio::process::Child,
+    mut child: job::ContainedChild,
     old: Arc<pool::Worker>,
     timeout: Duration,
     mut stop: tokio::sync::watch::Receiver<()>,
@@ -798,7 +806,7 @@ async fn drain_worker(
 
 async fn supervise_worker(
     slot: Arc<pool::Slot>,
-    mut child: tokio::process::Child,
+    mut child: job::ContainedChild,
     make_cmd: WorkerCommand,
     policy: pool::RecyclePolicy,
     drain_timeout: Duration,
@@ -810,9 +818,12 @@ async fn supervise_worker(
     let mut drains = tokio::task::JoinSet::new();
     let mut tick = tokio::time::interval(RECYCLE_POLL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut handle_baseline = child.id().and_then(pool::handle_count);
+    let mut handle_alarm = false;
     loop {
         while drains.try_join_next().is_some() {}
         let worker = slot.current();
+        let mut sample_handles = false;
         tokio::select! {
             _ = stop.changed() => {
                 tokio::join!(stop_worker(&mut child), async {
@@ -830,10 +841,26 @@ async fn supervise_worker(
                     return;
                 };
                 child = replacement;
+                handle_baseline = child.id().and_then(pool::handle_count);
+                handle_alarm = false;
                 continue;
             }
             _ = slot.wake.notified() => {}
-            _ = tick.tick() => {}
+            _ = tick.tick() => sample_handles = true,
+        }
+        if sample_handles {
+            if let (Some(base), Some(now)) = (handle_baseline, child.id().and_then(pool::handle_count)) {
+                if !handle_alarm
+                    && now >= HANDLE_ALARM_ABSOLUTE
+                    && now.saturating_sub(base) >= HANDLE_ALARM_GROWTH
+                {
+                    tracing::warn!(
+                        "worker on port {} handle count {} (baseline {}, growth {})",
+                        worker.port, now, base, now - base
+                    );
+                    handle_alarm = true;
+                }
+            }
         }
         if !policy.enabled() {
             continue;
@@ -846,7 +873,10 @@ async fn supervise_worker(
         // is free, retry on the next tick and keep serving meanwhile.
         let Ok(permit) = recycles.clone().try_acquire_owned() else { continue };
         let started = Instant::now();
-        let spawned = free_port().and_then(|port| make_cmd(port).spawn().map(|c| (port, c)));
+        let spawned = free_port().and_then(|port| {
+            let mut command = make_cmd(port);
+            job::ContainedChild::spawn(&mut command).map(|child| (port, child))
+        });
         let (port, mut next) = match spawned {
             Ok(spawned) => spawned,
             Err(error) => {
@@ -872,6 +902,8 @@ async fn supervise_worker(
             reason, port, started.elapsed().as_millis()
         );
         let retired = std::mem::replace(&mut child, next);
+        handle_baseline = child.id().and_then(pool::handle_count);
+        handle_alarm = false;
         drop(permit);
         drains.spawn(drain_worker(retired, old, drain_timeout, stop.clone()));
     }
@@ -946,7 +978,8 @@ async fn run_multi_worker_serve(
 
     for (index, (worker_port, reservation)) in reservations.into_iter().enumerate() {
         drop(reservation);
-        let child = make_cmd(worker_port).spawn()?;
+        let mut command = make_cmd(worker_port);
+        let child = job::ContainedChild::spawn(&mut command)?;
         tracing::info!("Worker {} on port {}", index + 1, worker_port);
         children.push((child, worker_port));
     }
@@ -1149,7 +1182,7 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()>> {
 
 /// Ask a worker to exit (SIGTERM lets it flush cookies), then kill it if it is
 /// still running after a short grace period.
-async fn stop_worker(child: &mut tokio::process::Child) {
+async fn stop_worker(child: &mut job::ContainedChild) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: plain signal send to a child we still own (not yet reaped).

@@ -42,6 +42,34 @@ impl RecyclePolicy {
     }
 }
 
+/// Open kernel handles on Windows, open file descriptors on Linux. Used by
+/// the serve supervisor to warn when a long-lived worker accumulates handles.
+pub fn handle_count(pid: u32) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{GetProcessHandleCount, OpenProcess};
+
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        // SAFETY: query-only access to a live pid; the returned handle is owned
+        // by this function and closed below.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let mut count = 0u32;
+        // SAFETY: `count` is a valid out pointer for the duration of the call.
+        let ok = unsafe { GetProcessHandleCount(process, &mut count) };
+        // SAFETY: the process handle was opened above and is closed once.
+        unsafe { CloseHandle(process) };
+        (ok != 0).then_some(count)
+    }
+    #[cfg(not(windows))]
+    {
+        Some(std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.count() as u32)
+    }
+}
+
 /// Resident set size of `pid` in MB. Linux only; `None` elsewhere.
 pub fn rss_mb(pid: u32) -> Option<u64> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
@@ -254,6 +282,11 @@ mod tests {
         rt.block_on(async {
             tokio::time::timeout(Duration::from_millis(20), wake.notified()).await.ok()
         })
+    }
+
+    #[test]
+    fn handle_count_of_self_is_readable() {
+        assert!(handle_count(std::process::id()).unwrap() > 0);
     }
 
     #[test]
