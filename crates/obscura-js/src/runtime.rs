@@ -1267,9 +1267,21 @@ impl ObscuraJsRuntime {
         let token_source = if same_top { main_context } else { parent_context };
         realm_context.set_security_token(token_source.get_security_token(scope));
 
-        let top_global = if same_top {
+        let top_global: Option<v8::Global<v8::Value>> = if same_top {
             let scope = &mut v8::ContextScope::new(scope, main_context);
-            Some(v8::Global::new(scope, main_context.global(scope)))
+            let global: v8::Local<v8::Value> = main_context.global(scope).into();
+            Some(v8::Global::new(scope, global))
+        } else if same_parent {
+            // The frame shares the parent's realm, so both must see the same
+            // WindowProxy for the cross-origin top. Installing the parent's
+            // `top` object keeps `parent.parent === top` true instead of
+            // minting a second per-realm stand-in for the same context.
+            let scope = &mut v8::ContextScope::new(scope, parent_context);
+            let global = parent_context.global(scope);
+            v8::String::new(scope, "top")
+                .and_then(|key| global.get(scope, key.into()))
+                .filter(|value| !value.is_undefined())
+                .map(|value| v8::Global::new(scope, value))
         } else {
             None
         };

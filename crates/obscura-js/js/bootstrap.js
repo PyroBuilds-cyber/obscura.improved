@@ -17682,6 +17682,11 @@ function _connectFrameContext(element) {
 
 function _windowForContext(contextId) {
   if (contextId === _realmContextId) return globalThis;
+  // The top browsing context has one canonical view per realm. A dynamic
+  // resolution must return this realm's installed `top`, not mint a second
+  // remote proxy: `parent.parent === top` has to hold when the parent is
+  // cross-origin and the top is same-origin.
+  if (contextId === 0 && globalThis.top !== undefined) return globalThis.top;
   const owner = __obscuraCore.ops.op_frame_relation(contextId, 6, _realmFrameId, '');
   if (owner >= 0) return _wrapEl(owner).contentWindow;
   const frameId = __obscuraCore.ops.op_frame_relation(contextId, 5, 0, '');

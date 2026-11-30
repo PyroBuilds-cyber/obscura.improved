@@ -84,7 +84,7 @@ const NESTED_CHILD_HTML: &str = r#"<!doctype html><html><body>
     const agent = parent.navigator.userAgent === navigator.userAgent;
     let topBlocked = false;
     try { top.document.title; } catch (e) { topBlocked = e.name === 'SecurityError'; }
-    return [title, agent, topBlocked, top !== parent,
+    return [title, agent, topBlocked, top !== parent, parent.parent === top,
       window.frameElement && window.frameElement.id];
   } catch (e) { return [e.name + ': ' + e.message]; } })();
 </script>
@@ -267,8 +267,67 @@ async fn a_same_origin_child_under_a_cross_origin_top_reads_its_parent() {
         .unwrap_or_else(|| panic!("child frame missing: {urls:?}"));
     assert_eq!(
         page.evaluate_in_frame(child, "window.__read").unwrap(),
-        serde_json::json!(["Middle frame", true, true, true, "child"]),
+        serde_json::json!(["Middle frame", true, true, true, true, "child"]),
         "the child must read its same-origin parent without reaching the cross-origin top"
+    );
+}
+
+/// The inverse of the #1714 case: the child shares the page's origin while its
+/// direct parent is cross-origin. The real top must be readable; the parent
+/// must stay opaque, and `parent.parent` must still resolve to that same top.
+const INVERSE_CHILD_HTML: &str = r#"<!doctype html><html><body>
+<script>
+  window.__read = (() => { try {
+    let parentBlocked = null;
+    try { parent.document; } catch (e) { parentBlocked = e.name; }
+    return [top.document.title, parentBlocked, top !== parent,
+      parent.parent === top, parent.top === top];
+  } catch (e) { return [e.name + ': ' + e.message]; } })();
+</script>
+</body></html>"#;
+
+/// The middle document gets its child URL through the fragment, which keeps
+/// the static test server's route matching unchanged.
+const INVERSE_MIDDLE_HTML: &str = r#"<!doctype html><html><head><title>Middle frame</title></head><body>
+<script>
+  var f = document.createElement('iframe');
+  f.id = 'child';
+  f.src = new URLSearchParams(location.hash.slice(1)).get('child');
+  document.body.appendChild(f);
+</script>
+</body></html>"#;
+
+#[tokio::test]
+async fn a_same_top_child_under_a_cross_origin_parent_reads_only_the_top() {
+    std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+    let middle = spawn_pages(vec![("/middle.html", INVERSE_MIDDLE_HTML.to_string())]);
+    let top_html = format!(
+        "<!doctype html><html><head><title>Top page</title></head><body>\
+         <iframe id=\"middle\"></iframe>\
+         <script>document.getElementById('middle').src = '{middle}/middle.html#child=' +\
+           encodeURIComponent(location.origin + '/child.html');</script>\
+         </body></html>"
+    );
+    // The top and the child share this origin; the middle frame does not.
+    let top = spawn_pages(vec![
+        ("/", top_html),
+        ("/child.html", INVERSE_CHILD_HTML.to_string()),
+    ]);
+
+    let browser = Browser::new().unwrap();
+    let mut page = browser.new_page().await.unwrap();
+    page.goto(&top).await.unwrap();
+    page.settle(3000).await;
+
+    let urls = page.frame_urls();
+    let child = urls
+        .iter()
+        .position(|url| url == &format!("{top}/child.html"))
+        .unwrap_or_else(|| panic!("child frame missing: {urls:?}"));
+    assert_eq!(
+        page.evaluate_in_frame(child, "window.__read").unwrap(),
+        serde_json::json!(["Top page", "SecurityError", true, true, true]),
+        "the child must read its same-origin top without reaching the cross-origin parent"
     );
 }
 

@@ -1835,12 +1835,58 @@ mod tests {
                         const agent = parent.navigator.userAgent === navigator.userAgent;
                         let topBlocked = false;
                         try { top.document; } catch (e) { topBlocked = e.name === 'SecurityError'; }
-                        return [title, agent, topBlocked, top !== parent];
+                        return [title, agent, topBlocked, top !== parent,
+                            parent.parent === top, parent.top === top];
                     } catch (e) { return [e.name + ': ' + e.message]; } })()",
                 )
                 .unwrap(),
-            serde_json::json!(["Middle frame", true, true, true]),
+            serde_json::json!(["Middle frame", true, true, true, true, true]),
             "a frame must reach a same-origin parent without exposing a cross-origin top"
+        );
+    }
+
+    /// The inverse of the case above: the frame shares the page's origin while
+    /// its direct parent is cross-origin. The top must be the real page, the
+    /// parent must stay opaque, and `parent.parent` must still resolve to that
+    /// same top WindowProxy.
+    #[test]
+    fn a_same_top_frame_under_a_cross_origin_parent_reads_only_the_top() {
+        let mut parent = page(
+            "https://top.example/",
+            "<html><head><title>Top page</title></head><body></body></html>",
+        );
+        let _middle = FrameRealm::new(
+            &mut parent,
+            1,
+            0,
+            "https://middle.example/middle",
+            "<html><head><title>Middle frame</title></head><body></body></html>",
+        )
+        .expect("middle frame realm");
+        let child = FrameRealm::new(
+            &mut parent,
+            2,
+            1,
+            "https://top.example/child",
+            "<html><body></body></html>",
+        )
+        .expect("child frame realm");
+
+        assert_eq!(
+            child
+                .evaluate(
+                    &mut parent,
+                    "(() => { try {
+                        const title = top.document.title;
+                        let parentBlocked = null;
+                        try { parent.document; } catch (e) { parentBlocked = e.name; }
+                        return [title, parentBlocked, top !== parent,
+                            parent.parent === top, parent.top === top];
+                    } catch (e) { return [e.name + ': ' + e.message]; } })()",
+                )
+                .unwrap(),
+            serde_json::json!(["Top page", "SecurityError", true, true, true]),
+            "a frame must reach a same-origin top without exposing a cross-origin parent"
         );
     }
 
@@ -2203,16 +2249,17 @@ mod tests {
             "<html><body></body></html>",
         ).unwrap();
         // The direct parent is same-origin and therefore a real window, while
-        // the top is cross-origin. `parent.parent` is resolved in the parent's
-        // realm, so its opacity is checked functionally; proxy identity across
-        // realms is not something a cross-origin Window can promise here.
+        // the top is cross-origin. Both realms share one WindowProxy for that
+        // top, so `parent.parent === top` must hold even though the top itself
+        // stays opaque.
         let result_c = frame_c.evaluate(&mut parent, r#"
             [
-                parent.parent !== window,
+                parent.parent === top,
+                parent.top === top,
                 parent.parent.frames.length,
                 parent.parent.frames.a === parent,
             ]
         "#).unwrap();
-        assert_eq!(result_c, serde_json::json!([true, 2, false]));
+        assert_eq!(result_c, serde_json::json!([true, true, 2, false]));
     }
 }
