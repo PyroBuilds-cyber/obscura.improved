@@ -1142,120 +1142,39 @@ impl ObscuraJsRuntime {
         }
     }
 
-    /// Gives a same-origin frame realm the page's security token.
+    /// Installs the cross-realm relationships a frame is allowed to have after
+    /// its document has initialized.
     ///
-    /// V8 access-checks property reads across contexts and answers `undefined`
-    /// unless the two carry the same token, which is how a browser keeps one
-    /// origin out of another's window. Two contexts of one origin must share a
-    /// token, or the page reads its own frame's globals as undefined. Only
-    /// ever called after an origin comparison; a cross-origin frame keeps its
-    /// own token and stays opaque.
-    pub(crate) fn share_security_token_with_realm(
-        &mut self,
-        realm: &deno_core::v8::Global<deno_core::v8::Context>,
-    ) {
-        use deno_core::v8;
-
-        let main = self.runtime().main_context();
-        let mut entered = self.runtime();
-        let isolate = entered.v8_isolate();
-        v8::scope!(let scope, isolate);
-        let main = v8::Local::new(scope, main);
-        let realm = v8::Local::new(scope, realm);
-        let token = main.get_security_token(scope);
-        realm.set_security_token(token);
-    }
-
-    /// Publishes a frame realm's own `window` and `document` objects into the
-    /// page realm, under `__obscura_frameObjects[frameId]`.
+    /// `same_top` means the frame shares the page's origin; `same_parent`
+    /// means it shares its direct parent's. They are independent: a frame can
+    /// share its immediate parent while the top is cross-origin, or share the
+    /// top while its immediate parent is cross-origin. Every object installed
+    /// from another realm is gated by the matching flag, so a cross-origin
+    /// ancestor keeps the opaque remote-window stand-in `__obscura_init`
+    /// installed and can never be read.
     ///
-    /// This is what the single isolate buys. Objects cannot cross isolates, so
-    /// a parent could only ever be handed a copy or a shim; within one isolate
-    /// it can hold the frame's real globals, which is what a browser gives it
-    /// for a same-origin frame. `contentWindow.someGlobal` is then a plain
-    /// property read of the frame's own object, and `contentDocument` is the
-    /// document the frame's scripts actually mutated.
-    pub(crate) fn publish_realm_objects(
-        &mut self,
-        realm: &deno_core::v8::Global<deno_core::v8::Context>,
-        frame_id: u32,
-    ) -> bool {
-        use deno_core::v8;
-
-        let main = self.runtime().main_context();
-        let mut entered = self.runtime();
-        let isolate = entered.v8_isolate();
-        v8::scope!(let scope, isolate);
-
-        // Read the frame's globals first, then install them in the page realm.
-        // Both contexts belong to this isolate, so the handles stay valid
-        // across the switch.
-        let realm_context = v8::Local::new(scope, realm);
-        let (frame_window, frame_document) = {
-            let scope = &mut v8::ContextScope::new(scope, realm_context);
-            let global = realm_context.global(scope);
-            let Some(key) = v8::String::new(scope, "document") else {
-                return false;
-            };
-            let document = global.get(scope, key.into());
-            (
-                v8::Global::new(scope, global),
-                document.map(|value| v8::Global::new(scope, value)),
-            )
-        };
-
-        let main_context = v8::Local::new(scope, main);
-        let scope = &mut v8::ContextScope::new(scope, main_context);
-        let global = main_context.global(scope);
-        let Some(registry_key) = v8::String::new(scope, "__obscura_frameObjects") else {
-            return false;
-        };
-        let registry = match global
-            .get(scope, registry_key.into())
-            .and_then(|value| value.to_object(scope))
-        {
-            Some(registry) if !registry.is_null_or_undefined() => registry,
-            _ => {
-                let fresh = v8::Object::new(scope);
-                global.set(scope, registry_key.into(), fresh.into());
-                fresh
-            }
-        };
-
-        let entry = v8::Object::new(scope);
-        let window = v8::Local::new(scope, frame_window);
-        if let Some(key) = v8::String::new(scope, "window") {
-            entry.set(scope, key.into(), window.into());
-        }
-        if let (Some(key), Some(document)) = (
-            v8::String::new(scope, "document"),
-            frame_document.map(|document| v8::Local::new(scope, document)),
-        ) {
-            entry.set(scope, key.into(), document);
-        }
-        let index = v8::Integer::new_from_unsigned(scope, frame_id);
-        registry
-            .set(scope, index.into(), entry.into())
-            .unwrap_or(false)
-    }
-
-    /// Gives a same-origin frame realm its parent's real `window` and the
-    /// `<iframe>` element instead of the opaque remote-window stand-in that
-    /// `__obscura_init` installs for every framed realm.
+    /// The frame also receives the security token of a realm it shares an
+    /// origin with, because V8 refuses the property reads the installed
+    /// objects exist for unless both contexts carry the same token. A token is
+    /// never copied from a realm the frame is cross-origin to.
     ///
-    /// Only the frame's own realm is changed; the parent keeps the frame's
-    /// globals it already received from `publish_realm_objects`. `top` is set
-    /// whenever the frame shares the page's origin. `parent` and `frameElement`
-    /// are set only when the direct parent is same-origin too, since a frame
-    /// can share the top origin while its immediate parent is cross-origin.
-    pub(crate) fn publish_parent_objects(
+    /// With `same_parent`, the frame's real window and document are published
+    /// into the direct parent's registry, so `contentDocument` is the document
+    /// the frame's scripts mutated. With `same_top`, the same objects go into
+    /// the page registry. Nothing is published to a realm that is cross-origin.
+    pub(crate) fn publish_frame_relationships(
         &mut self,
         frame_id: u32,
         parent_frame_id: u32,
         realm: &deno_core::v8::Global<deno_core::v8::Context>,
+        same_top: bool,
         same_parent: bool,
     ) -> bool {
         use deno_core::v8;
+
+        if !same_top && !same_parent {
+            return true;
+        }
 
         fn set_global(
             scope: &mut v8::PinScope,
@@ -1272,6 +1191,48 @@ impl ObscuraJsRuntime {
             global.set(scope, key.into(), value).unwrap_or(false)
         }
 
+        /// Stores a frame's window and document under the registry key its
+        /// parent realm reads for `contentWindow` and `contentDocument`.
+        fn publish_entry(
+            scope: &mut v8::PinScope,
+            target: v8::Local<v8::Context>,
+            window: v8::Local<v8::Object>,
+            document: Option<v8::Local<v8::Value>>,
+            frame_id: u32,
+        ) -> bool {
+            let scope = &mut v8::ContextScope::new(scope, target);
+            let global = target.global(scope);
+            let Some(registry_key) = v8::String::new(scope, "__obscura_frameObjects") else {
+                return false;
+            };
+            let registry = match global
+                .get(scope, registry_key.into())
+                .and_then(|value| value.to_object(scope))
+            {
+                Some(registry) if !registry.is_null_or_undefined() => registry,
+                _ => {
+                    let fresh = v8::Object::new(scope);
+                    if !global
+                        .set(scope, registry_key.into(), fresh.into())
+                        .unwrap_or(false)
+                    {
+                        return false;
+                    }
+                    fresh
+                }
+            };
+            let entry = v8::Object::new(scope);
+            if let Some(key) = v8::String::new(scope, "window") {
+                entry.set(scope, key.into(), window.into());
+            }
+            if let (Some(key), Some(document)) = (v8::String::new(scope, "document"), document)
+            {
+                entry.set(scope, key.into(), document);
+            }
+            let index = v8::Integer::new_from_unsigned(scope, frame_id);
+            registry.set(scope, index.into(), entry.into()).unwrap_or(false)
+        }
+
         let main_context = self.runtime().main_context();
         let parent_context = if parent_frame_id == 0 {
             main_context.clone()
@@ -1285,21 +1246,43 @@ impl ObscuraJsRuntime {
         let mut entered = self.runtime();
         let isolate = entered.v8_isolate();
         v8::scope!(let scope, isolate);
-        let parent_context = v8::Local::new(scope, parent_context);
         let main_context = v8::Local::new(scope, main_context);
+        let parent_context = v8::Local::new(scope, parent_context);
+        let realm_context = v8::Local::new(scope, realm);
 
-        let parent_global = {
-            let scope = &mut v8::ContextScope::new(scope, parent_context);
-            v8::Global::new(scope, parent_context.global(scope))
-        };
-        let top_global = {
+        // Read the frame's globals with its context current. Both contexts
+        // belong to this isolate, so the handles stay valid across the switch.
+        let scope = &mut v8::ContextScope::new(scope, realm_context);
+        let window = realm_context.global(scope);
+        let frame_document = v8::String::new(scope, "document")
+            .and_then(|key| window.get(scope, key.into()))
+            .map(|value| v8::Global::new(scope, value));
+        let frame_window = v8::Global::new(scope, window);
+
+        // The token must come from a realm the frame is allowed to reach, and
+        // must be in place before any of that realm's objects are installed.
+        // Prefer the page when the frame shares its origin: that is the token
+        // the real `top` below was minted under. A same-origin parent must
+        // already carry it, since the two realms compare equal to the page.
+        let token_source = if same_top { main_context } else { parent_context };
+        realm_context.set_security_token(token_source.get_security_token(scope));
+
+        let top_global = if same_top {
             let scope = &mut v8::ContextScope::new(scope, main_context);
-            v8::Global::new(scope, main_context.global(scope))
+            Some(v8::Global::new(scope, main_context.global(scope)))
+        } else {
+            None
+        };
+        let parent_global = if same_parent {
+            let scope = &mut v8::ContextScope::new(scope, parent_context);
+            Some(v8::Global::new(scope, parent_context.global(scope)))
+        } else {
+            None
         };
         let frame_element = if same_parent {
             let scope = &mut v8::ContextScope::new(scope, parent_context);
             let global = parent_context.global(scope);
-            let element = v8::String::new(scope, "__obscura_frameElements")
+            v8::String::new(scope, "__obscura_frameElements")
                 .and_then(|key| global.get(scope, key.into()))
                 .and_then(|value| value.to_object(scope))
                 .and_then(|registry| {
@@ -1307,24 +1290,34 @@ impl ObscuraJsRuntime {
                     registry.get(scope, index.into())
                 })
                 .filter(|value| !value.is_undefined())
-                .map(|value| v8::Global::new(scope, value));
-            element
+                .map(|value| v8::Global::new(scope, value))
         } else {
             None
         };
 
-        let realm_context = v8::Local::new(scope, realm);
-        let scope = &mut v8::ContextScope::new(scope, realm_context);
+        let window = v8::Local::new(scope, frame_window);
+        let document = frame_document.map(|document| v8::Local::new(scope, document));
+
+        let mut ok = true;
+        if same_parent && parent_frame_id != 0 {
+            ok = publish_entry(scope, parent_context, window, document, frame_id) && ok;
+        }
+        if same_top {
+            ok = publish_entry(scope, main_context, window, document, frame_id) && ok;
+        }
+
         let global = realm_context.global(scope);
-        let top = v8::Local::new(scope, top_global);
-        let mut ok = set_global(scope, global, "top", top.into());
-        if same_parent {
-            let parent = v8::Local::new(scope, parent_global);
+        if let Some(top) = top_global {
+            let top = v8::Local::new(scope, top);
+            ok = set_global(scope, global, "top", top.into()) && ok;
+        }
+        if let Some(parent) = parent_global {
+            let parent = v8::Local::new(scope, parent);
             ok = set_global(scope, global, "parent", parent.into()) && ok;
-            if let Some(element) = frame_element {
-                let element = v8::Local::new(scope, element);
-                ok = set_global(scope, global, "frameElement", element) && ok;
-            }
+        }
+        if let Some(element) = frame_element {
+            let element = v8::Local::new(scope, element);
+            ok = set_global(scope, global, "frameElement", element) && ok;
         }
         ok
     }

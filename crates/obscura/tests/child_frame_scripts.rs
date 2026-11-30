@@ -71,6 +71,25 @@ const SAME_ORIGIN_CHILD_HTML: &str = r#"<!doctype html><html><body>
 </script>
 </body></html>"#;
 
+/// Issue #1714, remaining case: the middle frame and its child share an origin,
+/// but the top page is served from a different origin.
+const NESTED_MIDDLE_HTML: &str = r#"<!doctype html><html><head><title>Middle frame</title></head><body>
+<iframe id="child" src="/child.html"></iframe>
+</body></html>"#;
+
+const NESTED_CHILD_HTML: &str = r#"<!doctype html><html><body>
+<script>
+  window.__read = (() => { try {
+    const title = parent.document.title;
+    const agent = parent.navigator.userAgent === navigator.userAgent;
+    let topBlocked = false;
+    try { top.document.title; } catch (e) { topBlocked = e.name === 'SecurityError'; }
+    return [title, agent, topBlocked, top !== parent,
+      window.frameElement && window.frameElement.id];
+  } catch (e) { return [e.name + ': ' + e.message]; } })();
+</script>
+</body></html>"#;
+
 /// The reporter's original pair: the child reports to its parent over
 /// postMessage, which is how every embedded widget returns a result.
 const MESSAGING_PARENT_HTML: &str = r#"<!doctype html><html><head><title>parent</title></head><body>
@@ -131,6 +150,42 @@ fn spawn_server(parent_html: &'static str) -> String {
     format!("http://{addr}")
 }
 
+/// Serves each path from its own loopback origin. The default response is an
+/// empty document, which is enough for a frame the test only navigates to.
+fn spawn_pages(routes: Vec<(&'static str, String)>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let mut stream = match incoming {
+                Ok(stream) => stream,
+                Err(_) => continue,
+            };
+            let mut buf = [0u8; 2048];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..read]);
+            let path = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let body = routes
+                .iter()
+                .find(|(route, _)| *route == path)
+                .map(|(_, body)| body.as_str())
+                .unwrap_or("<!doctype html><html><body></body></html>");
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(headers.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    format!("http://{addr}")
+}
+
 #[tokio::test]
 async fn a_child_frame_runs_its_own_script() {
     std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
@@ -179,6 +234,41 @@ async fn a_same_origin_child_frame_reads_its_parent_window() {
         page.evaluate_in_frame(0, "window.__read").unwrap(),
         serde_json::json!(["Parent page", true, true, "child"]),
         "a same-origin frame must see the real parent document, navigator and frame element"
+    );
+}
+
+/// The remaining #1714 case: the child and its direct parent share a server,
+/// but the top page comes from a different origin. The real parent must be
+/// readable; the top must remain a cross-origin window.
+#[tokio::test]
+async fn a_same_origin_child_under_a_cross_origin_top_reads_its_parent() {
+    std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+    let middle = spawn_pages(vec![
+        ("/middle.html", NESTED_MIDDLE_HTML.to_string()),
+        ("/child.html", NESTED_CHILD_HTML.to_string()),
+    ]);
+    let top = spawn_pages(vec![(
+        "/",
+        format!(
+            "<!doctype html><html><head><title>Top page</title></head><body>\
+             <iframe id=\"middle\" src=\"{middle}/middle.html\"></iframe></body></html>"
+        ),
+    )]);
+
+    let browser = Browser::new().unwrap();
+    let mut page = browser.new_page().await.unwrap();
+    page.goto(&top).await.unwrap();
+    page.settle(3000).await;
+
+    let urls = page.frame_urls();
+    let child = urls
+        .iter()
+        .position(|url| url == &format!("{middle}/child.html"))
+        .unwrap_or_else(|| panic!("child frame missing: {urls:?}"));
+    assert_eq!(
+        page.evaluate_in_frame(child, "window.__read").unwrap(),
+        serde_json::json!(["Middle frame", true, true, true, "child"]),
+        "the child must read its same-origin parent without reaching the cross-origin top"
     );
 }
 

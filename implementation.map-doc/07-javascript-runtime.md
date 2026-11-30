@@ -98,7 +98,7 @@ A page has **one isolate** and **one main realm** (`v8::Context`). Child frames 
 - `share_ops_with_realm` gives the new context the same native op object; native function objects are shareable across contexts in one isolate.
 - `share_deno_context_state_with_realm` shares module/op state.
 - `copy_identity_to_realm` copies origin/security token.
-- `publish_realm_objects` installs shared globals.
+- `publish_frame_relationships` installs shared globals and the same-origin parent, top and frameElement relationships.
 - `frame.rs` manages `FrameRealm`, frame navigation, messages and lifetime.
 
 Frames are not separate threads or isolates. They share the page's event loop and V8 heap; a hostile frame can consume the page's CPU/heap. The source caps live frames and message queues via env vars:

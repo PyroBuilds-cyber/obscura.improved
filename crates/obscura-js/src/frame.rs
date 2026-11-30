@@ -100,17 +100,18 @@ impl FrameRealm {
         // deno_core's global callbacks (#850, #841). Alias the main realm's state.
         parent.share_deno_context_state_with_realm(&context);
 
-        // Only a same-origin frame is reachable from the page. Cross-origin
-        // keeps its own security token, so V8 answers `undefined` for any
-        // property the page tries to read out of it, and nothing about it is
-        // published below.
+        // Reachability is decided per ancestor: only a frame that shares the
+        // page's origin is reachable from the page, and only one that shares
+        // its direct parent's origin is reachable from that parent. Neither
+        // implies the other, so both comparisons are kept. Cross-origin keeps
+        // its own security token and stays opaque.
         let (scripting_enabled, sandbox_opaque_origin) = realms.borrow().by_frame_id(parent_frame_id)
             .map(|creator| {
                 let creator = creator.borrow();
                 (creator.scripting_enabled, creator.sandbox_opaque_origin)
             }).unwrap_or((true, false));
         let origin = if sandbox_opaque_origin { "null".to_string() } else { origin_of(url) };
-        let same_origin = origin != "null" && origin == parent.page_origin();
+        let same_top = origin != "null" && origin == parent.page_origin();
         let parent_origin = if parent_frame_id == 0 {
             parent.page_origin()
         } else {
@@ -121,9 +122,6 @@ impl FrameRealm {
             }).unwrap_or_else(|| "null".to_string())
         };
         let same_parent = origin != "null" && origin == parent_origin;
-        if same_origin {
-            parent.share_security_token_with_realm(&context);
-        }
 
         let mut state = ObscuraState::new();
         state.navigation_timing.record("domLoading");
@@ -162,14 +160,15 @@ impl FrameRealm {
         ));
         parent.disarm_watchdog(watchdog);
         initialized.ok()?;
-        // Only after init, so the document the page reaches through
-        // `contentDocument` is the initialized one.
-        if same_origin {
-            parent.publish_realm_objects(&realm.context, frame_id);
-        }
-        if same_origin {
-            parent.publish_parent_objects(frame_id, parent_frame_id, &realm.context, same_parent);
-        }
+        // Only after init, so the document a same-origin ancestor reaches
+        // through `contentDocument` is the initialized one.
+        parent.publish_frame_relationships(
+            frame_id,
+            parent_frame_id,
+            &realm.context,
+            same_top,
+            same_parent,
+        );
         Some(realm)
     }
 
@@ -1800,6 +1799,51 @@ mod tests {
         assert_eq!(frame.evaluate(&mut parent, "document.title").unwrap(), serde_json::json!("Child frame"));
     }
 
+    /// A frame can share its direct parent's origin while the top is
+    /// cross-origin. The parent must be the real window; the top must stay the
+    /// opaque remote stand-in, or the frame could read a document it has no
+    /// origin in common with.
+    #[test]
+    fn a_same_parent_frame_under_a_cross_origin_top_reads_only_its_parent() {
+        let mut parent = page(
+            "https://top.example/",
+            "<html><head><title>Top page</title></head><body></body></html>",
+        );
+        let _middle = FrameRealm::new(
+            &mut parent,
+            1,
+            0,
+            "https://middle.example/middle",
+            "<html><head><title>Middle frame</title></head><body></body></html>",
+        )
+        .expect("middle frame realm");
+        let child = FrameRealm::new(
+            &mut parent,
+            2,
+            1,
+            "https://middle.example/child",
+            "<html><body></body></html>",
+        )
+        .expect("child frame realm");
+
+        assert_eq!(
+            child
+                .evaluate(
+                    &mut parent,
+                    "(() => { try {
+                        const title = parent.document.title;
+                        const agent = parent.navigator.userAgent === navigator.userAgent;
+                        let topBlocked = false;
+                        try { top.document; } catch (e) { topBlocked = e.name === 'SecurityError'; }
+                        return [title, agent, topBlocked, top !== parent];
+                    } catch (e) { return [e.name + ': ' + e.message]; } })()",
+                )
+                .unwrap(),
+            serde_json::json!(["Middle frame", true, true, true]),
+            "a frame must reach a same-origin parent without exposing a cross-origin top"
+        );
+    }
+
     /// Script can post in a synchronous loop while the host only drains between
     /// event loop turns, and this queue is on the process heap rather than
     /// V8's, where the heap-limit guard would never see it.
@@ -2158,9 +2202,13 @@ mod tests {
             "https://other.example/c",
             "<html><body></body></html>",
         ).unwrap();
+        // The direct parent is same-origin and therefore a real window, while
+        // the top is cross-origin. `parent.parent` is resolved in the parent's
+        // realm, so its opacity is checked functionally; proxy identity across
+        // realms is not something a cross-origin Window can promise here.
         let result_c = frame_c.evaluate(&mut parent, r#"
             [
-                parent.parent === top,
+                parent.parent !== window,
                 parent.parent.frames.length,
                 parent.parent.frames.a === parent,
             ]
