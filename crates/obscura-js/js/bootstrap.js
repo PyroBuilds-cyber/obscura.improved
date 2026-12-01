@@ -9434,6 +9434,19 @@ _markNative(XMLHttpRequestEventTarget.prototype.addEventListener);
 _markNative(XMLHttpRequestEventTarget.prototype.removeEventListener);
 _markNative(XMLHttpRequestEventTarget.prototype.dispatchEvent);
 
+const _xhrStates = new WeakMap();
+function _xhrState(xhr) {
+  let state = _xhrStates.get(xhr);
+  if (!state) {
+    state = {
+      readyState: 0, status: 0, statusText: "", responseText: "", responseXML: null,
+      responseURL: "", responseType: "", response: null, timeout: 0, withCredentials: false,
+    };
+    _xhrStates.set(xhr, state);
+  }
+  return state;
+}
+
 globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarget {
   static UNSENT = 0;
   static OPENED = 1;
@@ -9444,19 +9457,14 @@ globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarg
 
   constructor() {
     super();
-    // Keep the WebIDL attributes on the prototype and the state in internal
-    // slots. Assigning `this.responseText` here would throw once a page patches
-    // XMLHttpRequest.prototype with an accessor, which real browsers tolerate.
-    this._readyState = 0;
-    this._status = 0;
-    this._statusText = "";
-    this._responseText = "";
-    this._responseXML = null;
-    this._responseURL = "";
-    this._responseType = "";
-    this._response = null;
-    this._timeout = 0;
-    this._withCredentials = false;
+    // Keep the WebIDL attributes on the prototype and the state in a WeakMap.
+    // Assigning `this.responseText` here would throw once a page patches
+    // XMLHttpRequest.prototype with an accessor, which real browsers tolerate;
+    // own underscore fields would still expose the internal state to reflection.
+    _xhrStates.set(this, {
+      readyState: 0, status: 0, statusText: "", responseText: "", responseXML: null,
+      responseURL: "", responseType: "", response: null, timeout: 0, withCredentials: false,
+    });
     this.upload = { addEventListener(){}, removeEventListener(){} };
     this._method = "GET";
     this._url = "";
@@ -9480,10 +9488,11 @@ globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarg
     this._headers = {};
     this._responseHeaders = {};
     this._aborted = false;
-    this._status = 0;
-    this._statusText = "";
-    this._responseText = "";
-    this._response = null;
+    const state = _xhrState(this);
+    state.status = 0;
+    state.statusText = "";
+    state.responseText = "";
+    state.response = null;
     this._setReadyState(1);
   }
 
@@ -9509,7 +9518,8 @@ globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarg
   overrideMimeType(mime) { this._overrideMime = mime; }
 
   send(body) {
-    if (this.readyState !== 1) return;
+    const state = _xhrState(this);
+    if (state.readyState !== 1) return;
     if (this._aborted) return;
 
     const xhr = this;
@@ -9523,13 +9533,14 @@ globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarg
       headers: this._headers,
       body: body || undefined,
       mode: 'cors',
-      credentials: this._withCredentials ? 'include' : 'same-origin',
+      credentials: state.withCredentials ? 'include' : 'same-origin',
     }, 'XHR').then(async (resp) => {
       if (xhr._aborted) return;
 
-      xhr._status = resp.status;
-      xhr._statusText = resp.statusText || '';
-      xhr._responseURL = resp.url || url;
+      const s = _xhrState(xhr);
+      s.status = resp.status;
+      s.statusText = resp.statusText || '';
+      s.responseURL = resp.url || url;
 
       if (resp.headers) {
         resp.headers.forEach((v, k) => { xhr._responseHeaders[k] = v; });
@@ -9547,34 +9558,34 @@ globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarg
       const buffer = await resp.arrayBuffer();
       if (xhr._aborted) return;
 
-      const wantsText = xhr._responseType === '' || xhr._responseType === 'text'
-                     || xhr._responseType === 'json' || xhr._responseType === 'document';
+      const wantsText = s.responseType === '' || s.responseType === 'text'
+                     || s.responseType === 'json' || s.responseType === 'document';
       // Decoding a multi-megabyte binary body into a string nobody reads is
       // pure waste, and responseText is not defined for the binary types.
       const text = wantsText ? new TextDecoder().decode(buffer) : '';
 
-      xhr._responseText = text;
+      s.responseText = text;
       xhr._setReadyState(3); // LOADING
 
-      switch (xhr._responseType) {
+      switch (s.responseType) {
         case 'json':
-          try { xhr._response = JSON.parse(text); } catch(e) { xhr._response = null; }
+          try { s.response = JSON.parse(text); } catch(e) { s.response = null; }
           break;
         case 'text':
         case '':
-          xhr._response = text;
+          s.response = text;
           break;
         case 'arraybuffer':
-          xhr._response = buffer;
+          s.response = buffer;
           break;
         case 'blob':
-          xhr._response = new Blob([buffer]);
+          s.response = new Blob([buffer]);
           break;
         case 'document':
-          xhr._response = text; // simplified
+          s.response = text; // simplified
           break;
         default:
-          xhr._response = text;
+          s.response = text;
       }
 
       xhr._setReadyState(4); // DONE
@@ -9582,8 +9593,9 @@ globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarg
       xhr._fireEvent('loadend');
     }).catch((err) => {
       if (xhr._aborted) return;
-      xhr._status = 0;
-      xhr._readyState = 4;
+      const s = _xhrState(xhr);
+      s.status = 0;
+      s.readyState = 4;
       xhr._fireEvent('readystatechange');
       if (err && err.__aborted) {
         xhr._aborted = true;
@@ -9600,12 +9612,13 @@ globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarg
 
   abort() {
     this._aborted = true;
-    if (this.readyState > 0 && this.readyState < 4) {
+    const state = _xhrState(this);
+    if (state.readyState > 0 && state.readyState < 4) {
       this._setReadyState(4);
       this._fireEvent('abort');
       this._fireEvent('loadend');
     }
-    this._readyState = 0;
+    state.readyState = 0;
   }
 
   addEventListener(type, handler) {
@@ -9637,8 +9650,8 @@ globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarg
     return true;
   }
 
-  _setReadyState(state) {
-    this._readyState = state;
+  _setReadyState(readyState) {
+    _xhrState(this).readyState = readyState;
     this._fireEvent('readystatechange');
     if (this.onreadystatechange) {
       try { this.onreadystatechange(); } catch(e) {}
@@ -9655,14 +9668,21 @@ globalThis.XMLHttpRequest = class XMLHttpRequest extends XMLHttpRequestEventTarg
     }
   }
 };
+const _xhrReadOnly = new Set(['readyState', 'status', 'statusText', 'responseText',
+                              'responseXML', 'responseURL', 'response']);
 for (const name of ['readyState', 'status', 'statusText', 'responseText', 'responseXML',
                     'responseURL', 'responseType', 'response', 'timeout', 'withCredentials']) {
-  Object.defineProperty(XMLHttpRequest.prototype, name, {
+  const descriptor = {
     configurable: true,
     enumerable: true,
-    get() { return this['_' + name]; },
-    set(value) { this['_' + name] = value; },
-  });
+    get() { return _xhrState(this)[name]; },
+  };
+  if (!_xhrReadOnly.has(name)) {
+    descriptor.set = function(value) { _xhrState(this)[name] = value; };
+  }
+  Object.defineProperty(XMLHttpRequest.prototype, name, descriptor);
+  _markNative(descriptor.get);
+  if (descriptor.set) _markNative(descriptor.set);
 }
 _markNative(XMLHttpRequest);
 _markNative(XMLHttpRequest.prototype.open);

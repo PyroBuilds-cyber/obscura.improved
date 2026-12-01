@@ -24940,33 +24940,64 @@ mod tests {
         assert_eq!(crate::ops::document_base_url(&rt.state.borrow()).as_deref(), Some("http://example.com/deep/page"));
     }
 
-    #[test]
-    fn xml_http_request_attributes_are_prototype_accessors() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn xml_http_request_attributes_are_prototype_accessors() {
         let mut rt = setup_runtime("<html><body></body></html>");
-        assert_eq!(
-            rt.evaluate(
-                r#"(() => {
+        let result = rt
+            .call_function_on_for_cdp(
+                r#"async () => {
                     const names = ['readyState', 'status', 'statusText', 'responseText', 'responseXML',
                         'responseURL', 'responseType', 'response', 'timeout', 'withCredentials'];
+                    const readOnly = ['readyState', 'status', 'statusText', 'responseText', 'responseXML',
+                        'responseURL', 'response'];
                     const proto = XMLHttpRequest.prototype;
                     const descriptors = names.map((name) => {
                         const d = Object.getOwnPropertyDescriptor(proto, name);
                         return !!(d && typeof d.get === 'function' && d.configurable);
                     });
+                    const readOnlyHasNoSetter = readOnly.map((name) =>
+                        Object.getOwnPropertyDescriptor(proto, name).set === undefined);
                     const own = Object.getOwnPropertyNames(new XMLHttpRequest())
-                        .filter((name) => names.includes(name));
-                    Object.defineProperty(proto, 'responseText', {
+                        .filter((name) => names.includes(name) || name.startsWith('_') &&
+                            ['_readyState', '_status', '_statusText', '_responseText', '_responseXML',
+                             '_responseURL', '_responseType', '_response', '_timeout', '_withCredentials'].includes(name));
+
+                    const originalReadyState = Object.getOwnPropertyDescriptor(proto, 'readyState');
+                    Object.defineProperty(proto, 'readyState', {
                         configurable: true,
-                        get() { return this._v; },
-                        set(value) { this._v = value; },
+                        get() { return 0; },
+                        set(value) {},
                     });
-                    let constructed = true;
-                    try { new XMLHttpRequest(); } catch (e) { constructed = false; }
-                    return [descriptors, own, constructed];
-                })()"#
+                    const originalFetchOp = __obscura_test_ops.op_fetch_url;
+                    let requested = 0;
+                    try {
+                        __obscura_test_ops.op_fetch_url = (url) => {
+                            requested++;
+                            return JSON.stringify({ status: 200, headers: {}, body: "ok", url });
+                        };
+                        const xhr = new XMLHttpRequest();
+                        xhr.open('GET', '/x');
+                        xhr.send();
+                        await new Promise((resolve) => setTimeout(resolve, 0));
+                        Object.defineProperty(proto, 'readyState', originalReadyState);
+                        return [descriptors, readOnlyHasNoSetter, own, requested,
+                            xhr.readyState, xhr.responseText];
+                    } finally {
+                        __obscura_test_ops.op_fetch_url = originalFetchOp;
+                        Object.defineProperty(proto, 'readyState', originalReadyState);
+                    }
+                }"#,
+                None,
+                &[],
+                true,
+                true,
             )
-            .unwrap(),
-            serde_json::json!([vec![true; 10], [], true])
+            .await
+            .unwrap();
+        let value = result.value.expect("xhr accessor probe");
+        assert_eq!(
+            value,
+            serde_json::json!([vec![true; 10], vec![true; 7], [], 1, 4, "ok"])
         );
     }
 
