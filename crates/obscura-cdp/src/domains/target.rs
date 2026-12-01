@@ -843,9 +843,19 @@ mod tests {
         handle("setAutoAttach", &json!({"autoAttach": true}), &mut observer, &None)
             .await
             .unwrap();
-        assert!(!observer.pending_events.iter()
-            .any(|event| event.method == "Target.attachedToTarget"),
-            "remote pages must not be auto-attached: their events are not routed");
+        let remote_event = observer
+            .pending_events
+            .iter()
+            .find(|event| event.method == "Target.attachedToTarget")
+            .expect("a browser-level auto-attach must announce another connection's page");
+        assert_eq!(remote_event.params["targetInfo"]["targetId"], json!(page_id));
+        assert_eq!(
+            observer
+                .sessions
+                .get(remote_event.params["sessionId"].as_str().unwrap())
+                .map(String::as_str),
+            Some(page_id.as_str())
+        );
 
         owner.pending_events.clear();
         handle("setAutoAttach", &json!({"autoAttach": true}), &mut owner, &None)
