@@ -23,9 +23,10 @@ use std::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cosmic_text::{
-    Align, Attrs, Buffer, CacheKey, CacheKeyFlags, Color, CssLineBreak, CssOverflowWrap,
-    CssWordBreak, Cursor, Family, FeatureTag, FontFeatures, FontSystem, FontVariations, Metrics,
-    Shaping, Style, SwashCache, SwashImage, VariationTag, Weight, Wrap,
+    Align, Attrs, AttrsList, Buffer, BufferLine, CacheKey, CacheKeyFlags, Color, CssLineBreak,
+    CssOverflowWrap, CssWordBreak, Cursor, Family, FeatureTag, FontFeatures, FontSystem,
+    FontVariations, LineEnding, Metrics, Shaping, Style, SwashCache, SwashImage, VariationTag,
+    Weight, Wrap,
 };
 use swash::scale::{image::Content as SwashContent, Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Angle, Format, Transform, Vector};
@@ -2081,8 +2082,9 @@ impl TextEngine {
         if template_hit {
             self.shape_template_hits += 1;
         }
-        let mut buffer =
-            cached_buffer.unwrap_or_else(|| Buffer::new(&mut self.font_system, metrics));
+        // An unshaped buffer has no line yet, so there is no empty line to
+        // shape while the real one is built below.
+        let mut buffer = cached_buffer.unwrap_or_else(|| Buffer::new_empty(metrics));
         // Install the used-layout mode now; intrinsic measurement temporarily
         // swaps to `min_content_wrap` below. Keeping those modes separate is
         // what prevents `overflow-wrap: break-word` from shrinking a
@@ -2128,14 +2130,54 @@ impl TextEngine {
             (text.as_str(), attrs.to_attrs(variation_index))
         });
         let defaults = Attrs::new().family(Family::Name(FAMILY));
-        if !template_hit {
-            buffer.set_rich_text(
-                &mut self.font_system,
-                rich,
-                &defaults,
+        // `set_rich_text` shapes immediately at the buffer's current size. A
+        // newly built buffer has no width yet, so that first shaping is only
+        // a max-content probe, and the first definite measure then discards
+        // and relays out every line at the real width. For the common case of
+        // one span with no hard break, build the line unshaped so the first
+        // measure performs the only shaping pass, at the width it needs.
+        let deferred_line = if spans.len() == 1
+            && !spans[0].0.is_empty()
+            && !spans[0].0.contains('\n')
+        {
+            let span = &spans[0].1;
+            let variation_index = span
+                .variations
+                .as_ref()
+                .map(|variations| {
+                    variation_sets
+                        .iter()
+                        .position(|existing| **existing == **variations)
+                        .expect("collected span variation set")
+                        + 1
+                })
+                .unwrap_or(0);
+            let attrs = span.to_attrs(variation_index);
+            let mut attrs_list = AttrsList::new(&defaults);
+            if attrs != attrs_list.defaults() {
+                attrs_list.add_span(0..spans[0].0.len(), &attrs);
+            }
+            Some(BufferLine::new(
+                spans[0].0.clone(),
+                LineEnding::default(),
+                attrs_list,
                 Shaping::Advanced,
-                None,
-            );
+            ))
+        } else {
+            None
+        };
+        if !template_hit {
+            if let Some(line) = deferred_line {
+                buffer.lines.push(line);
+            } else {
+                buffer.set_rich_text(
+                    &mut self.font_system,
+                    rich,
+                    &defaults,
+                    Shaping::Advanced,
+                    None,
+                );
+            }
             if let Some(text) = template_text {
                 if self.shape_template_count < SHAPE_TEMPLATE_LIMIT {
                     self.shape_templates
@@ -6106,6 +6148,11 @@ gamma</div>"#,
         let pre = engine
             .push_generated_text_with_white_space("a\nb", &style, Some(crate::WhiteSpace::Pre))
             .expect("shape pre token");
+        // Generated text is built unshaped and shaped by its first measure;
+        // both production callers (word leaves and positioned pseudos) do
+        // this immediately after pushing.
+        engine.measure(normal, None);
+        engine.measure(pre, None);
         assert_eq!(shaped_line_texts(&engine.items[normal].buffer), vec!["a b"]);
         assert_eq!(shaped_line_texts(&engine.items[pre].buffer), vec!["a", "b"]);
         assert_eq!(style.white_space, Some(crate::WhiteSpace::Normal));
