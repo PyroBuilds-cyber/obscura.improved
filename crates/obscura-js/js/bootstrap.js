@@ -9007,6 +9007,7 @@ globalThis.__obscura_set_screen_override = function(w, h, emulated) {
     globalThis.__obscura_screen_w = w;
     globalThis.__obscura_screen_h = h;
     _applyScreenSize(w, h, !!emulated);
+    _applyViewportSize(globalThis.innerWidth, globalThis.innerHeight);
     return;
   }
   // Keep the snapshot's writable, hidden slots when clearing an override.
@@ -9015,6 +9016,7 @@ globalThis.__obscura_set_screen_override = function(w, h, emulated) {
   globalThis.__obscura_screen_h = undefined;
   const fallback = _fp('screen');
   _applyScreenSize(fallback[0], fallback[1], !!emulated);
+  _applyViewportSize(globalThis.innerWidth, globalThis.innerHeight);
 };
 globalThis.visualViewport = { width:1920, height:1000, offsetLeft:0, offsetTop:0, scale:1, addEventListener(){}, removeEventListener(){} };
 globalThis.devicePixelRatio = 1;

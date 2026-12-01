@@ -6391,8 +6391,8 @@ mod tests {
         })()"#).unwrap(), serde_json::json!([true, true, true, 900, 700, 1280, 800]));
         rt.set_screen_size_override(None, false);
         rt.set_screen_size_override(Some((1400.0, 900.0)), true);
-        assert_eq!(rt.evaluate("[Reflect.ownKeys(window).includes('__obscura_screen_w'), screen.width]").unwrap(),
-            serde_json::json!([false, 1400]));
+        assert_eq!(rt.evaluate("[Reflect.ownKeys(window).includes('__obscura_screen_w'), screen.width, outerWidth >= innerWidth, outerHeight >= innerHeight]").unwrap(),
+            serde_json::json!([false, 1400, true, true]));
     }
 
     #[test]
