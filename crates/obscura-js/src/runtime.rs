@@ -24940,6 +24940,36 @@ mod tests {
         assert_eq!(crate::ops::document_base_url(&rt.state.borrow()).as_deref(), Some("http://example.com/deep/page"));
     }
 
+    #[test]
+    fn xml_http_request_attributes_are_prototype_accessors() {
+        let mut rt = setup_runtime("<html><body></body></html>");
+        assert_eq!(
+            rt.evaluate(
+                r#"(() => {
+                    const names = ['readyState', 'status', 'statusText', 'responseText', 'responseXML',
+                        'responseURL', 'responseType', 'response', 'timeout', 'withCredentials'];
+                    const proto = XMLHttpRequest.prototype;
+                    const descriptors = names.map((name) => {
+                        const d = Object.getOwnPropertyDescriptor(proto, name);
+                        return !!(d && typeof d.get === 'function' && d.configurable);
+                    });
+                    const own = Object.getOwnPropertyNames(new XMLHttpRequest())
+                        .filter((name) => names.includes(name));
+                    Object.defineProperty(proto, 'responseText', {
+                        configurable: true,
+                        get() { return this._v; },
+                        set(value) { this._v = value; },
+                    });
+                    let constructed = true;
+                    try { new XMLHttpRequest(); } catch (e) { constructed = false; }
+                    return [descriptors, own, constructed];
+                })()"#
+            )
+            .unwrap(),
+            serde_json::json!([vec![true; 10], [], true])
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn base_href_governs_fetch_and_xhr_targets() {
         let mut rt = setup_runtime_at_deep_url(BASE_HREF_PAGE);
