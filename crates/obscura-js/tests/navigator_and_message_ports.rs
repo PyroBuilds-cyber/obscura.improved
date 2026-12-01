@@ -1,0 +1,134 @@
+use obscura_js::runtime::ObscuraJsRuntime;
+use serde_json::json;
+
+fn runtime() -> ObscuraJsRuntime {
+    let mut rt = ObscuraJsRuntime::new();
+    rt.set_dom(obscura_dom::parse_html("<body></body>"));
+    rt.run_page_init();
+    rt
+}
+
+#[test]
+fn navigator_has_no_own_properties_and_builtins_are_named() {
+    let mut rt = runtime();
+    let value = rt
+        .evaluate(
+            r#"(() => {
+        const nav = navigator;
+        const names = ['CustomEvent', 'MouseEvent', 'KeyboardEvent', 'HashChangeEvent',
+            'MessageEvent', 'ClipboardEvent', 'SubmitEvent', 'ProgressEvent',
+            'ServiceWorkerContainer'];
+        const spoofProto = Object.getPrototypeOf(nav);
+        return {
+            own: Object.getOwnPropertyNames(nav),
+            keys: Object.keys(nav),
+            protoOwnsBeacon: Object.prototype.hasOwnProperty.call(spoofProto, 'sendBeacon'),
+            names: names.map(name => globalThis[name].name),
+            beacon: typeof nav.sendBeacon,
+            stable: nav.userAgentData === nav.userAgentData
+                && nav.connection === nav.connection
+                && nav.geolocation === nav.geolocation
+                && nav.permissions === nav.permissions,
+            ua: nav.userAgent.length > 0,
+            touch: nav.maxTouchPoints,
+            constructorName: nav.constructor.name,
+            spoofLayer: Object.getPrototypeOf(spoofProto) === Navigator.prototype,
+        };
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "own": [],
+            "keys": [],
+            "protoOwnsBeacon": true,
+            "names": ["CustomEvent", "MouseEvent", "KeyboardEvent", "HashChangeEvent",
+                "MessageEvent", "ClipboardEvent", "SubmitEvent", "ProgressEvent",
+                "ServiceWorkerContainer"],
+            "beacon": "function",
+            "stable": true,
+            "ua": true,
+            "touch": 0,
+            "constructorName": "Navigator",
+            "spoofLayer": true,
+        })
+    );
+}
+
+#[test]
+fn touch_emulation_updates_the_prototype_accessor() {
+    let mut rt = runtime();
+    rt.evaluate("__obscura_set_touch_emulation(true, 5)")
+        .unwrap();
+    assert_eq!(rt.evaluate("navigator.maxTouchPoints").unwrap(), json!(5.0));
+    assert_eq!(
+        rt.evaluate("Object.getOwnPropertyNames(navigator)").unwrap(),
+        json!([])
+    );
+    rt.evaluate("__obscura_set_touch_emulation(false, 0)")
+        .unwrap();
+    assert_eq!(rt.evaluate("navigator.maxTouchPoints").unwrap(), json!(0.0));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn window_post_message_transfers_a_message_port() {
+    let mut rt = runtime();
+    rt.evaluate(
+        r#"(() => {
+        globalThis.events = [];
+        const channel = new MessageChannel();
+        window.addEventListener('message', event => {
+            events.push(['window', event.data, event.ports.length,
+                event.ports[0] instanceof MessagePort]);
+            if (event.ports[0]) event.ports[0].postMessage('through');
+        });
+        channel.port1.onmessage = event => {
+            events.push(['port', event.data, event.ports.length]);
+        };
+        window.postMessage('hello', '*', [channel.port2]);
+        let second = null;
+        try { window.postMessage('again', '*', [channel.port2]); }
+        catch (error) { second = error.name; }
+        events.push(['after-post', second]);
+        return true;
+    })()"#,
+    )
+    .unwrap();
+    rt.run_event_loop().await.unwrap();
+    assert_eq!(
+        rt.evaluate("events").unwrap(),
+        json!([
+            ["after-post", "DataCloneError"],
+            ["window", "hello", 1, true],
+            ["port", "through", 0]
+        ])
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn message_port_post_message_transfers_its_ports_to_event_ports() {
+    let mut rt = runtime();
+    rt.evaluate(
+        r#"(() => {
+        globalThis.portEvents = [];
+        const outer = new MessageChannel();
+        const inner = new MessageChannel();
+        outer.port1.onmessage = event => {
+            portEvents.push(['outer', event.data, event.ports.length,
+                event.ports[0] instanceof MessagePort]);
+            inner.port1.onmessage = reply => portEvents.push(['inner', reply.data]);
+            event.ports[0].postMessage('ping');
+        };
+        inner.port2.onmessage = () => portEvents.push(['wrong-peer']);
+        outer.port2.postMessage('go', { transfer: [inner.port2] });
+        return true;
+    })()"#,
+    )
+    .unwrap();
+    rt.run_event_loop().await.unwrap();
+    assert_eq!(
+        rt.evaluate("portEvents").unwrap(),
+        json!([["outer", "go", 1, true], ["inner", "ping"]])
+    );
+}

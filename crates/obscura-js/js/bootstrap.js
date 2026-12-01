@@ -1576,10 +1576,41 @@ Object.defineProperty(globalThis, "scheduler", {
 // one message per task so every delivery gets its own microtask checkpoint.
 const _messagePortConstructionKey = {};
 const _messagePortState = new WeakMap();
-function _messagePortStateFor(port) {
+// A port can be transferred into another realm, which has its own WeakMap. The
+// shared global-symbol registry makes the same state object reachable from any
+// realm in this isolate; the symbol is non-enumerable, so ordinary own-property
+// walks still see an empty MessagePort instance.
+const _MESSAGE_PORT_STATE_KEY = Symbol.for('obscura.messagePortState');
+function _messagePortStateOf(port) {
+  if (port === null || (typeof port !== 'object' && typeof port !== 'function')) return undefined;
   const state = _messagePortState.get(port);
+  return state || port[_MESSAGE_PORT_STATE_KEY];
+}
+function _messagePortStateFor(port) {
+  const state = _messagePortStateOf(port);
   if (!state) throw new TypeError("Illegal invocation");
   return state;
+}
+// Detaches every port in a postMessage transfer list. The port object itself
+// moves to the receiver; a second transfer of the same port is the same
+// DataCloneError a browser throws.
+function _takeTransferPorts(transfer) {
+  if (transfer === undefined || transfer === null) return [];
+  if (!Array.isArray(transfer)) {
+    throw new TypeError("Failed to execute 'postMessage': The provided value is not of type 'sequence'.");
+  }
+  const ports = [];
+  for (const port of transfer) {
+    const state = _messagePortStateOf(port);
+    if (!state || state.transferred) {
+      throw new DOMException('The object could not be cloned.', 'DataCloneError');
+    }
+    state.transferred = true;
+    state.messageQueue.length = 0;
+    state.messageDeliveryPending = false;
+    ports.push(port);
+  }
+  return ports;
 }
 function _messagePortInstallEventHandler(port, type, callback) {
   const state = _messagePortStateFor(port);
@@ -1594,7 +1625,7 @@ function _messagePortInstallEventHandler(port, type, callback) {
   // live handler keeps its position; clearing and setting it again appends it.
   if (callback && !oldCallback) {
     const wrapper = (event) => {
-      const current = _messagePortState.get(port)?.[slot];
+      const current = _messagePortStateOf(port)?.[slot];
       if (!current) return;
       if (typeof current === "function") current.call(port, event);
       else current.handleEvent.call(current, event);
@@ -1614,22 +1645,22 @@ function _messagePortScheduleDelivery(port) {
   // User-visible ordinary rank. Scheduler continuations at the same priority
   // remain immediately above this task; FIFO holds across all ordinary tasks.
   _browserPostedTaskEnqueue(() => {
-    const current = _messagePortState.get(port);
+    const current = _messagePortStateOf(port);
     if (!current) return;
     current.messageDeliveryPending = false;
     if (current.closed || !current.messageQueueEnabled || !current.messageQueue.length) return;
-    const data = current.messageQueue.shift().data;
+    const entry = current.messageQueue.shift();
     const event = new MessageEvent("message", {
-      data,
+      data: entry.data,
       origin: "",
       lastEventId: "",
       source: null,
-      ports: [],
+      ports: entry.ports || [],
     });
     _eventTargetDispatch(port, event);
     _messagePortScheduleDelivery(port);
   }, _schedulerPriorityRank["user-visible"] * 2, deliveryGeneration, () => {
-    const current = _messagePortState.get(port);
+    const current = _messagePortStateOf(port);
     if (!current) return;
     current.messageDeliveryPending = false;
     current.messageQueue = current.messageQueue.filter(
@@ -1640,7 +1671,7 @@ function _messagePortScheduleDelivery(port) {
 class MessagePort {
   constructor(key) {
     if (key !== _messagePortConstructionKey) throw new TypeError("Illegal constructor");
-    _messagePortState.set(this, {
+    const state = {
       entangled: null,
       messageQueue: [],
       messageQueueEnabled: false,
@@ -1650,24 +1681,33 @@ class MessagePort {
       onmessageerror: null,
       messageHandlerWrapper: null,
       messageErrorHandlerWrapper: null,
+    };
+    _messagePortState.set(this, state);
+    Object.defineProperty(this, _MESSAGE_PORT_STATE_KEY, {
+      value: state, configurable: false, enumerable: false, writable: false,
     });
   }
   postMessage(message, options) {
     // Structured serialization happens before inspecting the entanglement.
     // This preserves the browser-observable DataCloneError on closed ports and
     // prevents mutations after postMessage from changing the delivered value.
+    // Ports in the transfer list move to the receiver and arrive as event.ports.
+    const transfer = options && options.transfer;
+    const ports = _takeTransferPorts(transfer);
     let cloned;
     try {
-      cloned = globalThis.structuredClone(message, options);
+      cloned = globalThis.structuredClone(message,
+        transfer ? { ...options, transfer: [] } : options);
     } catch (error) {
       throw error;
     }
     const state = _messagePortStateFor(this);
     const target = state.entangled;
-    const targetState = target && _messagePortState.get(target);
+    const targetState = target && _messagePortStateOf(target);
     if (state.closed || !targetState || targetState.closed) return;
     targetState.messageQueue.push({
       data: cloned,
+      ports,
       generation: _browserPostedTaskGeneration(),
     });
     _messagePortScheduleDelivery(target);
@@ -1686,7 +1726,7 @@ class MessagePort {
     state.messageQueueEnabled = false;
     const peer = state.entangled;
     state.entangled = null;
-    const peerState = peer && _messagePortState.get(peer);
+    const peerState = peer && _messagePortStateOf(peer);
     if (peerState?.entangled === this) peerState.entangled = null;
     // A previously scheduled task cannot be removed from the shared task
     // source, but it observes `closed` and therefore cannot dispatch.
@@ -7457,6 +7497,15 @@ class Document extends Node {
         globalThis.dispatchEvent(new Event('load'));
         _dom('performance_lifecycle', 'loadEventEnd');
         _dom('document_lifecycle', 'load');
+        // document.open()/write()/close() reparses a frame's document, and the
+        // embedder observes that parse through the parent <iframe>'s load event.
+        // The child window load alone never reaches the parent (#1758).
+        try {
+          const frame = globalThis.frameElement;
+          if (frame && frame.localName === 'iframe' && frame.isConnected) {
+            frame.dispatchEvent(new Event('load'));
+          }
+        } catch (_) {}
       };
       complete();
     };
@@ -8714,7 +8763,7 @@ function _uaBrands() {
 
 // Fingerprint surfaces (UA, plugins, webdriver, etc.) live on the prototype
 // hop below, not as own props here: own accessors are a bot tell.
-globalThis.navigator = {
+const _navigatorMembers = {
   onLine: true, cookieEnabled: true,
   maxTouchPoints: 0,
   vendor: "Google Inc.", product: "Gecko", productSub: "20030107",
@@ -8861,6 +8910,19 @@ globalThis.navigator = {
   },
 };
 
+// Chrome's navigator has no own properties (#1756): every spoofed surface is an
+// accessor on this prototype, and the instance itself stays empty.
+let _navigatorProto = null;
+let _navigatorMaxTouchPoints = 0;
+function _defineNavigatorInterface(name, value) {
+  if (!_navigatorProto) return;
+  if (typeof value === 'function') _markNative(value);
+  Object.defineProperty(_navigatorProto, name, {
+    get: function() { return value; },
+    set: undefined, enumerable: true, configurable: true,
+  });
+}
+
 // Put spoofed navigator props on a thin prototype above Navigator.prototype
 // so hasOwnProperty/getOwnPropertyDescriptor on the instance match Chrome.
 // Getters read __obscura_* lazily (snapshot vs per-page) and are _markNative'd.
@@ -8919,7 +8981,17 @@ globalThis.navigator = {
   });
   _navProto.canShare = _markNative(function canShare() { return false; });
 
-  Object.setPrototypeOf(globalThis.navigator, _navProto);
+  // Define every fingerprint surface as an accessor here, then create the
+  // instance empty. Assigning the members to an object literal put them on the
+  // instance, which real Chrome never does.
+  _navigatorProto = _navProto;
+  for (const key of Object.keys(_navigatorMembers)) {
+    if (key === 'maxTouchPoints') continue;
+    const value = _navigatorMembers[key];
+    defGetter(key, function() { return value; });
+  }
+  defGetter('maxTouchPoints', function() { return _navigatorMaxTouchPoints; });
+  globalThis.navigator = Object.create(_navProto);
 })();
 
 globalThis.chrome = {
@@ -10701,7 +10773,7 @@ globalThis.__obscura_update_media_preferences = () => {
 globalThis.__obscura_set_touch_emulation = (enabled, maxTouchPoints) => {
   _touchEmulation = !!enabled;
   const points = Number(maxTouchPoints);
-  navigator.maxTouchPoints = _touchEmulation
+  _navigatorMaxTouchPoints = _touchEmulation
     ? (Number.isFinite(points) && points >= 0 ? Math.floor(points) : 1)
     : 0;
   globalThis.__obscura_recompute_media_queries();
@@ -12657,7 +12729,7 @@ globalThis.__obscura_fireBeforeUnload = function() {
 };
 _markNative(BeforeUnloadEvent);
 _markNative(Event);
-globalThis.CustomEvent = class extends Event {
+globalThis.CustomEvent = class CustomEvent extends Event {
   constructor(t,o={}) { if (arguments.length < 1) throw new TypeError("Failed to construct 'CustomEvent': 1 argument required, but only 0 present."); super(t,o);this.detail=o.detail!==undefined?o.detail:null; }
   // Legacy DOM Level 2 init; some libraries (Starbucks China bundle, older
   // analytics shims) still call createEvent('CustomEvent') + initCustomEvent
@@ -12669,7 +12741,7 @@ globalThis.CustomEvent = class extends Event {
     this.detail = detail;
   }
 };
-globalThis.MouseEvent = class extends Event {
+globalThis.MouseEvent = class MouseEvent extends Event {
   constructor(t,o={}) { super(t,o);this.view=o.view||null;this.detail=o.detail||0;this.screenX=o.screenX||0;this.screenY=o.screenY||0;this.clientX=o.clientX||0;this.clientY=o.clientY||0;this.ctrlKey=!!o.ctrlKey;this.altKey=!!o.altKey;this.shiftKey=!!o.shiftKey;this.metaKey=!!o.metaKey;this.button=o.button||0;this.buttons=o.buttons||0;this._relatedTarget=o.relatedTarget||null;this.movementX=o.movementX||0;this.movementY=o.movementY||0; }
   get relatedTarget() { return this._relatedTarget ?? null; }
   set relatedTarget(value) { this._relatedTarget = value; }
@@ -12713,7 +12785,7 @@ globalThis.MouseEvent = class extends Event {
     this.relatedTarget=relatedTarget===undefined?null:relatedTarget;
   }
 };
-globalThis.KeyboardEvent = class extends Event {
+globalThis.KeyboardEvent = class KeyboardEvent extends Event {
   constructor(t,o={}) { super(t,o);this.view=o.view||null;this.detail=o.detail||0;this.key=o.key||"";this.code=o.code||"";this.location=o.location||0;this.ctrlKey=!!o.ctrlKey;this.altKey=!!o.altKey;this.shiftKey=!!o.shiftKey;this.metaKey=!!o.metaKey;this.repeat=!!o.repeat;this.keyCode=o.keyCode||0;this.charCode=o.charCode||0;this.which=o.which||0; }
   getModifierState(key) {
     switch (String(key)) {
@@ -12737,9 +12809,9 @@ globalThis.KeyboardEvent = class extends Event {
     this.metaKey=!!metaKey;
   }
 };
-globalThis.FocusEvent = class extends Event { constructor(t,o={}) { super(t,o);this._relatedTarget=o.relatedTarget||null; } get relatedTarget() { return this._relatedTarget ?? null; } set relatedTarget(value) { this._relatedTarget = value; } };
-globalThis.InputEvent = class extends Event { constructor(t,o={}) { super(t,o);this.data=o.data||null;this.inputType=o.inputType||""; } };
-globalThis.ErrorEvent = class extends Event { constructor(t,o={}) { super(t,o);this.message=o.message||"";this.error=o.error||null; } };
+globalThis.FocusEvent = class FocusEvent extends Event { constructor(t,o={}) { super(t,o);this._relatedTarget=o.relatedTarget||null; } get relatedTarget() { return this._relatedTarget ?? null; } set relatedTarget(value) { this._relatedTarget = value; } };
+globalThis.InputEvent = class InputEvent extends Event { constructor(t,o={}) { super(t,o);this.data=o.data||null;this.inputType=o.inputType||""; } };
+globalThis.ErrorEvent = class ErrorEvent extends Event { constructor(t,o={}) { super(t,o);this.message=o.message||"";this.error=o.error||null; } };
 const _browserErrorEvent = globalThis.ErrorEvent;
 __obscuraCore.setReportExceptionCallback(error => {
   // deno_core's default reporter terminates execution, discarding the rest of
@@ -12782,7 +12854,7 @@ globalThis.TouchList = class TouchList {
 _markNative(Touch);
 _markNative(TouchList);
 
-globalThis.PointerEvent = class extends MouseEvent {
+globalThis.PointerEvent = class PointerEvent extends MouseEvent {
   constructor(t,o={}) {
     super(t,o);
     this.pointerId=o.pointerId===undefined?0:o.pointerId;
@@ -12795,9 +12867,9 @@ globalThis.PointerEvent = class extends MouseEvent {
     this.isPrimary=!!o.isPrimary;
   }
 };
-globalThis.AnimationEvent = class extends Event {};
-globalThis.TransitionEvent = class extends Event {};
-globalThis.UIEvent = class extends Event {
+globalThis.AnimationEvent = class AnimationEvent extends Event {};
+globalThis.TransitionEvent = class TransitionEvent extends Event {};
+globalThis.UIEvent = class UIEvent extends Event {
   constructor(t,o={}) { super(t,o);this.view=o.view||null;this.detail=o.detail||0; }
   // Legacy DOM Level 2 initializer. Positional signature per UI Events spec.
   initUIEvent(type,canBubble,cancelable,view,detail) {
@@ -12807,7 +12879,7 @@ globalThis.UIEvent = class extends Event {
     this.detail=detail||0;
   }
 };
-globalThis.TouchEvent = class extends UIEvent {
+globalThis.TouchEvent = class TouchEvent extends UIEvent {
   constructor(t, o = {}) {
     super(t, o);
     this.touches = o.touches instanceof TouchList ? o.touches : new TouchList(o.touches || []);
@@ -12853,11 +12925,11 @@ globalThis.__obscura_dispatch_touch = function(type, raw) {
 // WheelEvent inherits all MouseEvent coordinates and modifier state. CDP
 // Input.dispatchMouseEvent supplies those fields and automation libraries use
 // them to distinguish wheel gestures over nested panes.
-globalThis.WheelEvent = class extends MouseEvent {
+globalThis.WheelEvent = class WheelEvent extends MouseEvent {
   constructor(t,o={}) { super(t,o);this.deltaX=o.deltaX||0;this.deltaY=o.deltaY||0;this.deltaZ=o.deltaZ||0;this.deltaMode=o.deltaMode||0; }
 };
 
-globalThis.CompositionEvent = class extends Event {
+globalThis.CompositionEvent = class CompositionEvent extends Event {
   constructor(t,o={}) { super(t,o);this.view=o.view||null;this.detail=o.detail||0;this.data=o.data||""; }
   // Legacy DOM Level 3 initializer. Positional signature per UI Events spec.
   initCompositionEvent(type,canBubble,cancelable,view,data) {
@@ -12867,7 +12939,7 @@ globalThis.CompositionEvent = class extends Event {
     this.data=data===undefined?"":String(data);
   }
 };
-globalThis.PopStateEvent = class extends Event {
+globalThis.PopStateEvent = class PopStateEvent extends Event {
   constructor(type, init) {
     super(type, init || {});
     // Real PopStateEvent exposes `state` from the entry being navigated to.
@@ -12877,8 +12949,8 @@ globalThis.PopStateEvent = class extends Event {
     this.state = init && 'state' in init ? init.state : null;
   }
 };
-globalThis.HashChangeEvent = class extends Event {};
-globalThis.MessageEvent = class extends Event {
+globalThis.HashChangeEvent = class HashChangeEvent extends Event {};
+globalThis.MessageEvent = class MessageEvent extends Event {
   constructor(t,o={}) {
     super(t,o);
     this.data = Object.prototype.hasOwnProperty.call(o, "data") ? o.data : null;
@@ -12919,8 +12991,8 @@ globalThis.ProgressEvent = class ProgressEvent extends Event {
     this.total = i.total != null ? Number(i.total) : 0;
   }
 };
-globalThis.ClipboardEvent = class extends Event {};
-globalThis.SubmitEvent = class extends Event {};
+globalThis.ClipboardEvent = class ClipboardEvent extends Event {};
+globalThis.SubmitEvent = class SubmitEvent extends Event {};
 
 // ToggleEvent backs the popover beforetoggle/toggle events. oldState and
 // newState are "open"/"closed". These events do not bubble; beforetoggle is
@@ -17524,13 +17596,26 @@ function _targetOriginAllows(targetOrigin, receiverOrigin, senderOrigin) {
   return receiverOrigin === expected;
 }
 
-function _serializeFrameMessage(data) {
+// A transferred MessagePort waits here, keyed by the token the message carries,
+// from the moment the sender stages it until the receiver builds event.ports.
+// Same-isolate realms share the object; a host round trip would not.
+const _transferredPortMailbox = Object.create(null);
+let _transferPortSerial = 0;
+globalThis.__obscura_stageTransferredPorts = function(tokens, ports) {
+  for (let i = 0; i < tokens.length; i++) {
+    _transferredPortMailbox[tokens[i]] = ports[i];
+  }
+};
+
+function _serializeFrameMessage(data, portTokens) {
   let json;
   // Structured clone cannot cross realms here. JSON carries what postMessage is
   // actually used for; anything else throws the same DataCloneError a browser
   // throws for an unclonable value, rather than arriving silently as null.
   try {
-    json = JSON.stringify({ v: data === undefined ? null : data });
+    const envelope = { v: data === undefined ? null : data };
+    if (portTokens && portTokens.length) envelope.p = portTokens;
+    json = JSON.stringify(envelope);
   } catch (_) {
     throw new DOMException('The object could not be cloned.', 'DataCloneError');
   }
@@ -17538,15 +17623,42 @@ function _serializeFrameMessage(data) {
   return json;
 }
 
-function _sendContextMessage(contextId, data, targetOrigin) {
+function _sendContextMessage(contextId, data, targetOrigin, transfer) {
   const frameId = __obscuraCore.ops.op_frame_relation(contextId, 5, 0, '');
-  if (frameId >= 0) return _sendRealmMessage(frameId, data, targetOrigin);
+  if (frameId >= 0) return _sendRealmMessage(frameId, data, targetOrigin, transfer);
   _serializeFrameMessage(data);
   if (targetOrigin !== undefined && targetOrigin !== null) String(targetOrigin);
 }
 
-function _sendRealmMessage(targetFrameId, data, targetOrigin) {
-  const json = _serializeFrameMessage(data);
+// The realm that will receive a cross-realm message, when this realm is allowed
+// to touch it. Same-isolate frames are real objects, which is what makes a
+// MessagePort transfer possible without a host-side object channel; an opaque
+// frame has no reachable global and rejects a transfer instead of silently
+// delivering empty event.ports.
+function _frameGlobalForTransfer(frameId) {
+  if (frameId === _realmFrameId) return globalThis;
+  if (frameId === globalThis.__obscura_parentFrameId) return globalThis.parent;
+  const entry = globalThis.__obscura_frameObjects && globalThis.__obscura_frameObjects[frameId];
+  if (entry && entry.window) return entry.window;
+  if (frameId === 0 && globalThis.top && globalThis.top !== globalThis) return globalThis.top;
+  return null;
+}
+
+function _sendRealmMessage(targetFrameId, data, targetOrigin, transfer) {
+  const ports = _takeTransferPorts(transfer);
+  let tokens = null;
+  if (ports.length) {
+    const target = _frameGlobalForTransfer(targetFrameId);
+    if (!target || typeof target.__obscura_stageTransferredPorts !== 'function') {
+      throw new DOMException('The object could not be cloned.', 'DataCloneError');
+    }
+    tokens = [];
+    for (let i = 0; i < ports.length; i++) {
+      tokens.push(_realmFrameId + ':' + (++_transferPortSerial));
+    }
+    target.__obscura_stageTransferredPorts(tokens, ports);
+  }
+  const json = _serializeFrameMessage(data, tokens);
   // An unspecified targetOrigin stays permissive (empty string); the receiver
   // enforces a specified one against its own origin in __obscura_deliverMessage.
   const to = (targetOrigin === undefined || targetOrigin === null) ? '' : String(targetOrigin);
@@ -17555,11 +17667,18 @@ function _sendRealmMessage(targetFrameId, data, targetOrigin) {
   // drain cross-realm messages. Serialize only once, before scheduling.
   const origin = _realmOrigin();
   if (!_targetOriginAllows(targetOrigin, origin, origin)) return;
-  const clone = JSON.parse(json).v;
+  const envelope = JSON.parse(json);
+  const clone = envelope.v;
+  const localPorts = [];
+  for (const token of envelope.p || []) {
+    const port = _transferredPortMailbox[token];
+    delete _transferredPortMailbox[token];
+    if (port) localPorts.push(port);
+  }
   setTimeout(() => {
     try {
       _eventTargetDispatch(globalThis, globalThis.__obscura_markTrusted(
-        new MessageEvent('message', { data: clone, origin, source: globalThis })));
+        new MessageEvent('message', { data: clone, origin, source: globalThis, ports: localPorts })));
     } catch (error) {
       console.error('message listener failed:', error && error.message || error);
     }
@@ -17674,8 +17793,8 @@ function _frameWindowFor(frameId) {
 
   const parentId = Reflect.get(real, '__obscura_parentFrameId') || 0;
   const contextId = __obscuraCore.ops.op_frame_context(frameId);
-  const post = _markNative(function (data, targetOrigin, _transfer) {
-    _sendContextMessage(contextId, data, targetOrigin);
+  const post = _markNative(function (data, targetOrigin, transfer) {
+    _sendContextMessage(contextId, data, targetOrigin, transfer);
   });
   const win = new Proxy(real, {
     get(target, prop) {
@@ -17708,7 +17827,18 @@ globalThis.__obscura_deliverMessage = function(dataJson, origin, sourceFrameId, 
   // drops the message silently.
   if (!_targetOriginAllows(targetOrigin, _realmOrigin(), origin)) return;
   let data = null;
-  try { data = JSON.parse(dataJson).v; } catch (_) {}
+  const ports = [];
+  try {
+    const envelope = JSON.parse(dataJson);
+    data = envelope.v;
+    if (Array.isArray(envelope.p)) {
+      for (const token of envelope.p) {
+        const port = _transferredPortMailbox[token];
+        delete _transferredPortMailbox[token];
+        if (port) ports.push(port);
+      }
+    }
+  } catch (_) {}
   // Who to reply to: the frame above, or one of the frames below.
   const source = sourceContextId >= 0 ? _windowForContext(sourceContextId)
     : (globalThis.__obscura_frameId !== 0
@@ -17721,7 +17851,7 @@ globalThis.__obscura_deliverMessage = function(dataJson, origin, sourceFrameId, 
     // drop anything untrusted, so an untrusted event is not merely suspicious,
     // it is silently discarded and the widget waits forever.
     _eventTargetDispatch(globalThis, globalThis.__obscura_markTrusted(
-      new MessageEvent('message', { data, origin, source })));
+      new MessageEvent('message', { data, origin, source, ports })));
   } catch (error) {
     console.error('message listener failed:', error && error.message || error);
   }
@@ -17752,8 +17882,8 @@ function _windowForContext(contextId) {
 // across origins anyway. Widgets use postMessage regardless, which is what it
 // is for.
 class _RemoteWindow {
-  postMessage(data, targetOrigin, _transfer) {
-    _sendContextMessage(_remoteContextId(this), data, targetOrigin);
+  postMessage(data, targetOrigin, transfer) {
+    _sendContextMessage(_remoteContextId(this), data, targetOrigin, transfer);
   }
   get self() { return this.closed ? null : this; }
   get window() { return this.closed ? null : this; }
@@ -17934,13 +18064,13 @@ class _IframeWindow {
     return proxy;
   }
 
-  postMessage(data, targetOrigin, _transfer) {
+  postMessage(data, targetOrigin, transfer) {
     // Into the frame's own realm, through the host. This used to dispatch the
     // event on the *parent's* window, so a page could never actually talk to
     // the document inside its iframe. A frame that has not loaded yet has no
     // browsing context to receive anything.
     if (!this._frameId) return;
-    _sendRealmMessage(this._frameId, data, targetOrigin);
+    _sendRealmMessage(this._frameId, data, targetOrigin, transfer);
   }
 
   setTimeout(fn, ms) { return globalThis.setTimeout(fn, ms); }
@@ -18755,32 +18885,32 @@ if (typeof PointerEvent === 'undefined') {
 }
 
 if (typeof navigator.credentials === 'undefined') {
-  navigator.credentials = { get(){return Promise.resolve(null);}, create(){return Promise.resolve(null);}, store(){return Promise.resolve();}, preventSilentAccess(){return Promise.resolve();} };
+  _defineNavigatorInterface('credentials', { get(){return Promise.resolve(null);}, create(){return Promise.resolve(null);}, store(){return Promise.resolve();}, preventSilentAccess(){return Promise.resolve();} });
 }
 
-navigator.mediaCapabilities = {
+_defineNavigatorInterface('mediaCapabilities', {
   decodingInfo(cfg) {
     return Promise.resolve({ supported: true, smooth: true, powerEfficient: true, keySystemAccess: null, configuration: cfg });
   },
   encodingInfo(cfg) {
     return Promise.resolve({ supported: true, smooth: true, powerEfficient: true, configuration: cfg });
   },
-};
-navigator.locks = {
+});
+_defineNavigatorInterface('locks', {
   request(name, opts, cb) {
     if (typeof opts === 'function') { cb = opts; opts = {}; }
     if (typeof cb === 'function') return Promise.resolve(cb({ name, mode: (opts && opts.mode) || 'exclusive' }));
     return Promise.resolve(null);
   },
   query() { return Promise.resolve({ held: [], pending: [] }); },
-};
-navigator.keyboard = {
+});
+_defineNavigatorInterface('keyboard', {
   getLayoutMap() { return Promise.resolve(new Map()); },
   lock() { return Promise.resolve(); },
   unlock() {},
-};
-navigator.gpu = { requestAdapter() { return Promise.resolve(null); } };
-navigator.wakeLock = { request() { return Promise.reject(new DOMException('Not allowed', 'NotAllowedError')); } };
+});
+_defineNavigatorInterface('gpu', { requestAdapter() { return Promise.resolve(null); } });
+_defineNavigatorInterface('wakeLock', { request() { return Promise.reject(new DOMException('Not allowed', 'NotAllowedError')); } });
 
 globalThis.opener = null;
 
@@ -19106,8 +19236,8 @@ globalThis.stop = function() {}; _markNative(globalThis.stop);
 // that posted to itself and waited for the `message` event waited forever.
 // Same realm, so this needs no host round trip; it is queued as a task because
 // postMessage never delivers synchronously.
-globalThis.postMessage = function(data, targetOrigin, _transfer) {
-  _sendRealmMessage(_realmFrameId, data, targetOrigin);
+globalThis.postMessage = function(data, targetOrigin, transfer) {
+  _sendRealmMessage(_realmFrameId, data, targetOrigin, transfer);
 };
 _markNative(globalThis.postMessage);
 globalThis.requestIdleCallback = globalThis.requestIdleCallback || function(cb) { return setTimeout(cb, 0); };
@@ -20801,7 +20931,7 @@ if (typeof SharedWorker === 'undefined') {
   };
 }
 if (typeof ServiceWorkerContainer === 'undefined') {
-  globalThis.ServiceWorkerContainer = class { register(){return Promise.resolve();} getRegistrations(){return Promise.resolve([]);} };
+  globalThis.ServiceWorkerContainer = class ServiceWorkerContainer { register(){return Promise.resolve();} getRegistrations(){return Promise.resolve([]);} };
 }
 
 if (typeof URLPattern === 'undefined') {
