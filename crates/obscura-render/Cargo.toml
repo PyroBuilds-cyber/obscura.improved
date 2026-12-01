@@ -52,3 +52,8 @@ path = "src/lib.rs"
 name = "paint_file"
 path = "src/bin/paint_file.rs"
 required-features = ["paint"]
+
+[[example]]
+name = "layout_54k"
+path = "examples/layout_54k.rs"
+required-features = ["paint"]

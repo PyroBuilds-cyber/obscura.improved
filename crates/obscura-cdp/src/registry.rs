@@ -36,6 +36,8 @@ pub(crate) enum TargetEvent {
         forwarded_session: Option<String>,
         /// None when the change did not navigate (for example a title update).
         navigation: Option<NavigationKind>,
+        /// Main-document loader for a cross-document navigation.
+        loader_id: Option<String>,
     },
     Destroyed(String),
 }

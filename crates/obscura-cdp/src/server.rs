@@ -309,10 +309,11 @@ struct RemoteRoutes {
     /// Connections that sent browser-level `Target.setAutoAttach { autoAttach:
     /// true }`. They receive target lifecycle events for pages they do not own.
     observers: Vec<RemoteObserver>,
-    /// Page target -> (caller session, url) for a navigation issued through a
-    /// remote session. The owner already forwarded its real frame event to
-    /// that session, so a later target change must not synthesize a second one.
-    forwarded_navigation: HashMap<String, (String, String)>,
+    /// Page target -> caller session for a command issued through a remote
+    /// session. With Page enabled, the owner forwards any real page event from
+    /// that command to this session, so a later target change must not
+    /// synthesize a second one.
+    forwarded_navigation: HashMap<String, String>,
     /// Targets already published to observers, with their last announced url
     /// and title, so a repeated ownership sync only reports real changes.
     known: HashMap<String, crate::registry::TargetInfo>,
@@ -2141,11 +2142,11 @@ async fn handle_remote_exec(
     // (cross-document, history traversal, or pushState) to the caller. Record
     // the caller so the target-change fanout only reaches other sessions.
     if ctx.page_enabled_sessions.contains(&owner_session) {
-        if let (Some(caller), Some(page)) = (caller_navigation, ctx.get_page(page_id)) {
+        if let Some(caller) = caller_navigation {
             let mut routes = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
             routes
                 .forwarded_navigation
-                .insert(page_id.to_string(), (caller, page.url_string()));
+                .insert(page_id.to_string(), caller);
         }
     }
 }
@@ -2239,26 +2240,29 @@ fn sync_remote_ownership(
         .filter(|info| !routes.known.contains_key(&info.target_id))
         .cloned()
         .collect();
-    let changed: Vec<(crate::registry::TargetInfo, crate::registry::TargetInfo, Option<crate::registry::NavigationKind>)> = infos
+    let changed: Vec<(crate::registry::TargetInfo, Option<crate::registry::NavigationKind>, Option<String>)> = infos
         .iter()
         .filter_map(|info| {
             let previous = routes.known.get(&info.target_id)?;
-            if previous == info {
+            let loader = ctx.current_loader_ids.get(&info.target_id).cloned();
+            let previous_loader = routes.known_loaders.get(&info.target_id);
+            let loader_changed = matches!(
+                (loader.as_ref(), previous_loader),
+                (Some(loader), Some(previous)) if loader != previous
+            );
+            // A reload keeps the URL and title, so target metadata alone cannot
+            // detect it; the main-document loader changing can.
+            if previous == info && !loader_changed {
                 return None;
             }
-            let navigation = if previous.url != info.url {
-                let loader = ctx.current_loader_ids.get(&info.target_id);
-                let previous_loader = routes.known_loaders.get(&info.target_id);
-                Some(match (loader, previous_loader) {
-                    (Some(loader), Some(previous)) if loader == previous => {
-                        crate::registry::NavigationKind::SameDocument
-                    }
-                    _ => crate::registry::NavigationKind::CrossDocument,
-                })
+            let navigation = if loader_changed {
+                Some(crate::registry::NavigationKind::CrossDocument)
+            } else if previous.url != info.url {
+                Some(crate::registry::NavigationKind::SameDocument)
             } else {
                 None
             };
-            Some((previous.clone(), info.clone(), navigation))
+            Some((info.clone(), navigation, loader))
         })
         .collect();
     for info in &infos {
@@ -2286,18 +2290,16 @@ fn sync_remote_ownership(
                 && observer.tx.send(ServerMessage::RemoteTargetEvent(event.clone())).is_ok()
         });
     }
-    for (_, info, navigation) in changed {
-        // Consume the marker even when the URL differs: a stale entry must
-        // never suppress a later real navigation back to the same URL.
-        let forwarded_session = routes
-            .forwarded_navigation
-            .remove(&info.target_id)
-            .filter(|(_, url)| url == &info.url)
-            .map(|(session, _)| session);
+    for (info, navigation, loader_id) in changed {
+        // The marker is recorded immediately before this sync, so a surviving
+        // entry belongs to this change; a reload has the same URL and must
+        // consume it too.
+        let forwarded_session = routes.forwarded_navigation.remove(&info.target_id);
         let event = crate::registry::TargetEvent::Changed {
             info,
             forwarded_session,
             navigation,
+            loader_id,
         };
         routes.observers.retain(|observer| {
             !observer.tx.same_channel(my_msg_tx)
@@ -2305,8 +2307,12 @@ fn sync_remote_ownership(
         });
     }
     // A marker is recorded immediately before this sync. If the target did not
-    // change, there will be no future Changed event to consume it.
-    routes.forwarded_navigation.clear();
+    // change, there will be no future Changed event to consume it. Only clear
+    // markers for this connection's pages: another owner may sync concurrently.
+    let owned: HashSet<&str> = ctx.pages.iter().map(|page| page.id.as_str()).collect();
+    routes
+        .forwarded_navigation
+        .retain(|target_id, _| !owned.contains(target_id.as_str()));
 }
 
 /// Record browser-level auto-attach for target-event fanout. The command's own
@@ -2353,6 +2359,7 @@ fn handle_remote_target_event(
             info,
             forwarded_session,
             navigation,
+            loader_id: navigation_loader,
         } => {
             if ctx.get_page(&info.target_id).is_some()
                 || !ctx.sessions.values().any(|page| page == &info.target_id)
@@ -2374,7 +2381,8 @@ fn handle_remote_target_event(
                     .collect();
                 match navigation {
                     crate::registry::NavigationKind::CrossDocument => {
-                        let loader_id = format!("loader-{}", info.target_id);
+                        let loader_id = navigation_loader
+                            .unwrap_or_else(|| format!("loader-{}", info.target_id));
                         let frame = crate::domains::page::frame_value(
                             &info.target_id,
                             None,

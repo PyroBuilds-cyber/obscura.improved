@@ -478,6 +478,49 @@ async fn playwright_two_browsers_see_each_others_pages() {
                 "same-document navigation must not report frameNavigated"
             );
 
+            // A reload keeps the target URL, so it must fan out from the
+            // loader change rather than from target metadata.
+            let mut third = connect_browser(port).await;
+            command(&mut third, 1, "Target.setDiscoverTargets", json!({ "discover": true })).await;
+            command(
+                &mut third,
+                2,
+                "Target.setAutoAttach",
+                json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }),
+            )
+            .await;
+            let third_session = attached_session(&mut third, &later_page, Duration::from_secs(10)).await;
+            command_session(&mut third, 3, &third_session, "Page.enable", json!({})).await;
+            third.events.clear();
+            let frames_before_reload = count_frames(&second, &later_page);
+            command_session(&mut second, 12, &later_session, "Page.reload", json!({})).await;
+            wait_for_event_count(
+                &mut third,
+                "Page.frameNavigated",
+                Some(&later_page),
+                1,
+                Duration::from_secs(10),
+            )
+            .await;
+            wait_for_event_count(
+                &mut second,
+                "Page.frameNavigated",
+                Some(&later_page),
+                frames_before_reload + 1,
+                Duration::from_secs(10),
+            )
+            .await;
+            assert_eq!(
+                count_frames(&third, &later_page),
+                1,
+                "a third observer must receive exactly one frame for a reload"
+            );
+            assert_eq!(
+                count_frames(&second, &later_page),
+                frames_before_reload + 1,
+                "the remote caller must not receive a duplicate reload frame"
+            );
+
             let targets = command(&mut second, 11, "Target.getTargets", json!({})).await;
             let ids: Vec<&str> = targets["targetInfos"]
                 .as_array()

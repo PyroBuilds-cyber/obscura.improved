@@ -1,8 +1,8 @@
 //! Reproducible #1433 large-document layout probe: 54,000 styled elements
 //! (81,000 DOM nodes including text runs) under 1,213 class rules.
 //!
-//! Run with `OBSCURA_RENDER_TIMING=1` for phase timings:
-//! `cargo run --release -p obscura-render --example layout_54k`
+//! Run with phase timings:
+//! `cargo run --release -p obscura-render --features paint --example layout_54k`
 
 use std::time::Instant;
 
@@ -41,6 +41,11 @@ fn main() {
             "layout {pass}: {} rects in {:?}",
             layout.rects.len(),
             started.elapsed()
+        );
+        assert!(
+            layout.rects.len() > 50_000,
+            "layout {pass} produced only {} rects",
+            layout.rects.len()
         );
     }
 }
