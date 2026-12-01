@@ -9432,14 +9432,8 @@ _markNative(XMLHttpRequestEventTarget.prototype.dispatchEvent);
 
 const _xhrStates = new WeakMap();
 function _xhrState(xhr) {
-  let state = _xhrStates.get(xhr);
-  if (!state) {
-    state = {
-      readyState: 0, status: 0, statusText: "", responseText: "", responseXML: null,
-      responseURL: "", responseType: "", response: null, timeout: 0, withCredentials: false,
-    };
-    _xhrStates.set(xhr, state);
-  }
+  const state = _xhrStates.get(xhr);
+  if (!state) throw new TypeError('Illegal invocation');
   return state;
 }
 

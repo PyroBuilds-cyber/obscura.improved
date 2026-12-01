@@ -24958,9 +24958,13 @@ mod tests {
                     const readOnlyHasNoSetter = readOnly.map((name) =>
                         Object.getOwnPropertyDescriptor(proto, name).set === undefined);
                     const own = Object.getOwnPropertyNames(new XMLHttpRequest())
-                        .filter((name) => names.includes(name) || name.startsWith('_') &&
-                            ['_readyState', '_status', '_statusText', '_responseText', '_responseXML',
-                             '_responseURL', '_responseType', '_response', '_timeout', '_withCredentials'].includes(name));
+                        .filter((name) => names.includes(name));
+                    let brandThrew = false;
+                    try {
+                        Object.getOwnPropertyDescriptor(proto, 'readyState').get.call({});
+                    } catch (e) {
+                        brandThrew = e instanceof TypeError;
+                    }
 
                     const originalReadyState = Object.getOwnPropertyDescriptor(proto, 'readyState');
                     Object.defineProperty(proto, 'readyState', {
@@ -24980,7 +24984,7 @@ mod tests {
                         xhr.send();
                         await new Promise((resolve) => setTimeout(resolve, 0));
                         Object.defineProperty(proto, 'readyState', originalReadyState);
-                        return [descriptors, readOnlyHasNoSetter, own, requested,
+                        return [descriptors, readOnlyHasNoSetter, own, brandThrew, requested,
                             xhr.readyState, xhr.responseText];
                     } finally {
                         __obscura_test_ops.op_fetch_url = originalFetchOp;
@@ -24997,7 +25001,7 @@ mod tests {
         let value = result.value.expect("xhr accessor probe");
         assert_eq!(
             value,
-            serde_json::json!([vec![true; 10], vec![true; 7], [], 1, 4, "ok"])
+            serde_json::json!([vec![true; 10], vec![true; 7], [], true, 1, 4, "ok"])
         );
     }
 
