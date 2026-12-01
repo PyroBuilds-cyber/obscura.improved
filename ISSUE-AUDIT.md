@@ -219,7 +219,7 @@ After closing #1327/#1329, #1655, #1333, #1580, #1682, #1662, #1696, #1663, #166
 
 ## Counts
 
-- Open issues audited: 157
+- Issues audited: 163
 - Unrecognised as defects: 52
 - Fixed/implemented: 106
 - Partially fixed: 1
