@@ -8991,14 +8991,10 @@ function _applyScreenSize(w, h, emulated) {
 function _applyViewportSize(w, h) {
   globalThis.innerWidth = w;
   globalThis.innerHeight = h;
-  // A browser window can never be smaller than its viewport. Headless Chrome
-  // reports outer == inner when no OS window chrome is present.
-  const availW = globalThis.screen && Number.isFinite(globalThis.screen.availWidth)
-    ? globalThis.screen.availWidth : w;
-  const availH = globalThis.screen && Number.isFinite(globalThis.screen.availHeight)
-    ? globalThis.screen.availHeight : h;
-  globalThis.outerWidth = Math.max(w, availW);
-  globalThis.outerHeight = Math.max(h, availH);
+  // Headless Chrome reports outer == inner because there is no OS window
+  // chrome. The outer window is the viewport, not the screen.
+  globalThis.outerWidth = w;
+  globalThis.outerHeight = h;
 }
 globalThis.__obscura_apply_viewport = _applyViewportSize;
 globalThis.__obscura_set_screen_override = function(w, h, emulated) {

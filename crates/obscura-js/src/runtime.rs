@@ -6391,20 +6391,20 @@ mod tests {
         })()"#).unwrap(), serde_json::json!([true, true, true, 900, 700, 1280, 800]));
         rt.set_screen_size_override(None, false);
         rt.set_screen_size_override(Some((1400.0, 900.0)), true);
-        assert_eq!(rt.evaluate("[Reflect.ownKeys(window).includes('__obscura_screen_w'), screen.width, outerWidth >= innerWidth, outerHeight >= innerHeight]").unwrap(),
-            serde_json::json!([false, 1400, true, true]));
+        assert_eq!(rt.evaluate("[Reflect.ownKeys(window).includes('__obscura_screen_w'), screen.width, outerWidth, outerHeight]").unwrap(),
+            serde_json::json!([false, 1400, 900, 700]));
     }
 
     #[test]
-    fn viewport_updates_keep_outer_window_at_least_as_large_as_inner() {
+    fn viewport_updates_keep_outer_window_equal_to_inner() {
         let mut rt = setup_runtime("<p>viewport</p>");
         for (width, height) in [(1280.0, 720.0), (1366.0, 900.0), (390.0, 844.0)] {
             rt.set_viewport(width, height);
             assert_eq!(
                 rt.evaluate(
-                    "[innerWidth, innerHeight, outerWidth >= innerWidth, outerHeight >= innerHeight]"
+                    "[innerWidth, innerHeight, outerWidth, outerHeight]"
                 ).unwrap(),
-                serde_json::json!([width as i64, height as i64, true, true]),
+                serde_json::json!([width as i64, height as i64, width as i64, height as i64]),
                 "viewport {width}x{height}"
             );
         }
