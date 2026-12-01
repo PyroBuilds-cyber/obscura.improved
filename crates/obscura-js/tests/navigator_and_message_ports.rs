@@ -18,7 +18,8 @@ fn navigator_has_no_own_properties_and_builtins_are_named() {
         const names = ['CustomEvent', 'MouseEvent', 'KeyboardEvent', 'HashChangeEvent',
             'MessageEvent', 'ClipboardEvent', 'SubmitEvent', 'ProgressEvent',
             'ServiceWorkerContainer', 'addEventListener', 'removeEventListener',
-            'dispatchEvent', 'scrollTo', 'postMessage', 'createImageBitmap'];
+            'dispatchEvent', 'scrollTo', 'postMessage', 'createImageBitmap',
+            'setTimeout', 'clearTimeout', 'setInterval', 'requestAnimationFrame', 'fetch'];
         const spoofProto = Object.getPrototypeOf(nav);
         return {
             own: Object.getOwnPropertyNames(nav),
@@ -47,7 +48,8 @@ fn navigator_has_no_own_properties_and_builtins_are_named() {
             "names": ["CustomEvent", "MouseEvent", "KeyboardEvent", "HashChangeEvent",
                 "MessageEvent", "ClipboardEvent", "SubmitEvent", "ProgressEvent",
                 "ServiceWorkerContainer", "addEventListener", "removeEventListener",
-                "dispatchEvent", "scrollTo", "postMessage", "createImageBitmap"],
+                "dispatchEvent", "scrollTo", "postMessage", "createImageBitmap",
+                "setTimeout", "clearTimeout", "setInterval", "requestAnimationFrame", "fetch"],
             "beacon": "function",
             "stable": true,
             "ua": true,
@@ -95,7 +97,13 @@ async fn window_post_message_transfers_a_message_port() {
         catch (error) { second = error.name; }
         try { channel.port2.postMessage('detached'); }
         catch (error) { detached = error.name; }
-        events.push(['after-post', second, detached]);
+        const duplicateChannel = new MessageChannel();
+        let duplicate = null, duplicatePortSurvived = false;
+        try { window.postMessage('duplicate', '*', [duplicateChannel.port1, duplicateChannel.port1]); }
+        catch (error) { duplicate = error.name; }
+        try { duplicateChannel.port1.postMessage('alive'); duplicatePortSurvived = true; }
+        catch (error) {}
+        events.push(['after-post', second, detached, duplicate, duplicatePortSurvived]);
         return true;
     })()"#,
     )
@@ -104,10 +112,33 @@ async fn window_post_message_transfers_a_message_port() {
     assert_eq!(
         rt.evaluate("events").unwrap(),
         json!([
-            ["after-post", "DataCloneError", "TypeError"],
+            ["after-post", "DataCloneError", "TypeError", "DataCloneError", true],
             ["window", "hello", 1, true, true],
             ["port", "through", 0]
         ])
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queued_port_messages_move_with_the_transferred_port() {
+    let mut rt = runtime();
+    rt.evaluate(
+        r#"(() => {
+        globalThis.queued = [];
+        const channel = new MessageChannel();
+        channel.port2.onmessage = event => queued.push(['port', event.data]);
+        channel.port1.postMessage('before-transfer');
+        window.addEventListener('message',
+            event => queued.push(['window', event.data, event.ports.length]));
+        window.postMessage('transfer', '*', [channel.port2]);
+        return true;
+    })()"#,
+    )
+    .unwrap();
+    rt.run_event_loop().await.unwrap();
+    assert_eq!(
+        rt.evaluate("queued").unwrap(),
+        json!([["port", "before-transfer"], ["window", "transfer", 1]])
     );
 }
 

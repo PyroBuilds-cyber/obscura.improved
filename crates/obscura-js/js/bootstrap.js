@@ -1133,7 +1133,7 @@ const _runTimerTask = (nestingLevel, fn) => {
   finally { _timerTaskNestingLevel = previous; }
 };
 
-globalThis.setTimeout = (fn, delay = 0, ...args) => {
+globalThis.setTimeout = function setTimeout(fn, delay = 0, ...args) {
   const f = _coerceTimerFn(fn);
   if (f === null) return ++_tid;
   const id = ++_tid;
@@ -1162,7 +1162,7 @@ globalThis.setTimeout = (fn, delay = 0, ...args) => {
   return id;
 };
 
-globalThis.clearTimeout = (id) => {
+globalThis.clearTimeout = function clearTimeout(id) {
   const state = _timerStates.get(id);
   if (state) state.cancelled = true;
   _timerStates.delete(id);
@@ -1174,7 +1174,7 @@ globalThis.clearTimeout = (id) => {
   }
 };
 
-globalThis.setInterval = (fn, delay = 0, ...args) => {
+globalThis.setInterval = function setInterval(fn, delay = 0, ...args) {
   const f = _coerceTimerFn(fn);
   if (f === null) return ++_tid;
   const id = ++_tid;
@@ -1201,7 +1201,7 @@ globalThis.setInterval = (fn, delay = 0, ...args) => {
   return id;
 };
 
-globalThis.clearInterval = (id) => {
+globalThis.clearInterval = function clearInterval(id) {
   _intervals.delete(id);
   globalThis.clearTimeout(id);
 };
@@ -1288,7 +1288,7 @@ function _runAnimationFrameBatch() {
   }
 }
 
-globalThis.requestAnimationFrame = (fn) => {
+globalThis.requestAnimationFrame = function requestAnimationFrame(fn) {
   if (typeof fn !== "function") {
     throw new TypeError(
       "Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'."
@@ -1300,7 +1300,7 @@ globalThis.requestAnimationFrame = (fn) => {
   return id;
 };
 
-globalThis.cancelAnimationFrame = (id) => {
+globalThis.cancelAnimationFrame = function cancelAnimationFrame(id) {
   _rafPending.delete(id);
   if (_rafCurrentBatch) _rafCurrentBatch.delete(id);
 };
@@ -1600,11 +1600,13 @@ function _transferPortStates(transfer) {
     throw new TypeError("Failed to execute 'postMessage': The provided value is not of type 'sequence'.");
   }
   const entries = [];
+  const seen = new Set();
   for (const port of transfer) {
     const state = _messagePortStateOf(port);
-    if (!state || state.wrapper !== port) {
+    if (!state || state.wrapper !== port || seen.has(state)) {
       throw new DOMException('The object could not be cloned.', 'DataCloneError');
     }
+    seen.add(state);
     entries.push({ port, state });
   }
   return entries;
@@ -1616,7 +1618,7 @@ function _transferPortStates(transfer) {
 function _adoptTransferredPorts(entries, adopt) {
   const adopted = [];
   for (const entry of entries) {
-    const port = adopt(entry.state);
+    const port = adopt(entry.state, _eventTargetTake(entry.port));
     const peer = entry.state.entangled;
     const peerState = peer && _messagePortStateOf(peer);
     if (peerState) peerState.entangled = port;
@@ -1653,14 +1655,18 @@ function _messagePortScheduleDelivery(port) {
   const state = _messagePortStateFor(port);
   if (state.closed || !state.messageQueueEnabled || state.messageDeliveryPending || !state.messageQueue.length) return;
   const deliveryGeneration = state.messageQueue[0].generation;
+  const deliveryToken = (state.deliveryToken = (state.deliveryToken || 0) + 1);
   state.messageDeliveryPending = true;
   // User-visible ordinary rank. Scheduler continuations at the same priority
   // remain immediately above this task; FIFO holds across all ordinary tasks.
   _browserPostedTaskEnqueue(() => {
     const current = _messagePortStateOf(port);
-    if (!current) return;
+    // A transferred port invalidates the task queued in its old realm; the
+    // adopted wrapper schedules its own delivery and keeps the queue.
+    if (!current || current.deliveryToken !== deliveryToken) return;
     current.messageDeliveryPending = false;
     if (current.closed || !current.messageQueueEnabled || !current.messageQueue.length) return;
+    if (current.wrapper !== port) return;
     const entry = current.messageQueue.shift();
     const event = new MessageEvent("message", {
       data: entry.data,
@@ -1669,12 +1675,11 @@ function _messagePortScheduleDelivery(port) {
       source: null,
       ports: entry.ports || [],
     });
-    if (current.wrapper !== port) return;
     _eventTargetDispatch(port, event);
     _messagePortScheduleDelivery(port);
   }, _schedulerPriorityRank["user-visible"] * 2, deliveryGeneration, () => {
     const current = _messagePortStateOf(port);
-    if (!current) return;
+    if (!current || current.deliveryToken !== deliveryToken) return;
     current.messageDeliveryPending = false;
     current.messageQueue = current.messageQueue.filter(
       entry => entry.generation !== deliveryGeneration);
@@ -1682,7 +1687,7 @@ function _messagePortScheduleDelivery(port) {
   });
 }
 class MessagePort {
-  constructor(key, adoptedState) {
+  constructor(key, adoptedState, adoptedListeners) {
     if (key !== _messagePortConstructionKey) throw new TypeError("Illegal constructor");
     const state = adoptedState || {
       entangled: null,
@@ -1697,11 +1702,13 @@ class MessagePort {
       wrapper: null,
       adopt: null,
       enqueue: null,
+      deliveryToken: 0,
     };
     // The current wrapper owns the state. A transfer replaces it with the new
     // realm's wrapper, which is what makes the old handle detached.
     state.wrapper = this;
-    state.adopt = (targetState) => new MessagePort(_messagePortConstructionKey, targetState);
+    state.adopt = (targetState, listeners) =>
+      new MessagePort(_messagePortConstructionKey, targetState, listeners);
     // Deliveries follow the target port's realm, not the caller's. An adopted
     // port can be posted to from another realm; its peer must enqueue the task
     // in its own scheduler, with its own generation, or the queue discards it.
@@ -1714,9 +1721,18 @@ class MessagePort {
       _messagePortScheduleDelivery(target);
     };
     _messagePortState.set(this, state);
+    if (adoptedListeners) _eventTargetListeners.set(this, adoptedListeners);
     Object.defineProperty(this, _MESSAGE_PORT_STATE_KEY, {
       value: state, configurable: true, enumerable: false, writable: false,
     });
+    if (adoptedState) {
+      // Messages queued before the transfer belong to the new wrapper. Reset
+      // the pending flag first: the old realm's task is now superseded.
+      state.messageDeliveryPending = false;
+      if (state.messageQueueEnabled && !state.closed && state.messageQueue.length) {
+        _messagePortScheduleDelivery(this);
+      }
+    }
   }
   postMessage(message, options) {
     // Structured serialization happens before transfer, so a clone failure
@@ -1736,7 +1752,7 @@ class MessagePort {
     const targetState = target && _messagePortStateOf(target);
     const adopt = targetState && targetState.adopt
       ? targetState.adopt
-      : (transferred) => globalThis.__obscura_adoptTransferredPort(transferred);
+      : (transferred, listeners) => globalThis.__obscura_adoptTransferredPort(transferred, listeners);
     const ports = _adoptTransferredPorts(transfers, adopt);
     if (state.closed || !targetState || targetState.closed) return;
     targetState.enqueue(target, cloned, ports);
@@ -2084,6 +2100,15 @@ function _demoteAuthorEvent(event) {
 }
 function _eventCapture(options) {
   return typeof options === "boolean" ? options : !!(options && options.capture);
+}
+// Move a target's listeners with a transferred port. The same-realm case runs
+// both ends through this realm's listener map; the adopted wrapper is a new
+// object, so without this its queued messages would dispatch to no one.
+function _eventTargetTake(target) {
+  const byType = _eventTargetListeners.get(target);
+  if (!byType) return null;
+  _eventTargetListeners.delete(target);
+  return byType;
 }
 function _eventTargetAdd(target, type, callback, options) {
   if (callback == null) return;
@@ -9483,7 +9508,7 @@ const _fetch = (async function _fetch(input, init = {}, resourceType = "Fetch") 
   }
   return response;
 });
-globalThis.fetch = (input, init = {}) => _fetch(input, init);
+globalThis.fetch = function fetch(input, init = {}) { return _fetch(input, init); };
 
 if (typeof Headers === "undefined") {
   globalThis.Headers = class Headers {
@@ -17646,8 +17671,8 @@ globalThis.__obscura_stageTransferredPorts = function __obscura_stageTransferred
     _transferredPortMailbox.delete(_transferredPortMailbox.keys().next().value);
   }
 };
-globalThis.__obscura_adoptTransferredPort = function __obscura_adoptTransferredPort(state) {
-  return new MessagePort(_messagePortConstructionKey, state);
+globalThis.__obscura_adoptTransferredPort = function __obscura_adoptTransferredPort(state, listeners) {
+  return new MessagePort(_messagePortConstructionKey, state, listeners);
 };
 function _takeTransferredPorts(tokens) {
   const ports = [];
@@ -17717,7 +17742,7 @@ function _sendRealmMessage(targetFrameId, data, targetOrigin, transfer) {
       throw new DOMException('The object could not be cloned.', 'DataCloneError');
     }
     const adopted = _adoptTransferredPorts(
-      transfers, state => target.__obscura_adoptTransferredPort(state));
+      transfers, (state, listeners) => target.__obscura_adoptTransferredPort(state, listeners));
     target.__obscura_stageTransferredPorts(tokens, adopted);
   }
   // An unspecified targetOrigin stays permissive (empty string); the receiver
