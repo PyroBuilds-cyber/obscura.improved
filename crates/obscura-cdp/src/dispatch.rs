@@ -117,6 +117,10 @@ pub struct CdpContext {
     pub runtime_enabled_sessions: HashSet<String>,
     /// Page.setLifecycleEventsEnabled subscriptions, independent of Runtime.
     pub(crate) lifecycle_enabled_sessions: HashSet<String>,
+    /// Sessions that called Page.enable. A remote navigation on one of these
+    /// sessions already delivers the real frame event; the target-change
+    /// fanout must not synthesize a duplicate for it.
+    pub(crate) page_enabled_sessions: HashSet<String>,
     /// Reached phases of the current main-frame document, retained for late
     /// subscribers even when no session was listening at completion time.
     pub(crate) lifecycle_timestamps: HashMap<String, [Option<f64>; 5]>,
@@ -241,6 +245,7 @@ impl CdpContext {
             binding_sessions: HashMap::new(),
             runtime_enabled_sessions: HashSet::new(),
             lifecycle_enabled_sessions: HashSet::new(),
+            page_enabled_sessions: HashSet::new(),
             lifecycle_timestamps: HashMap::new(),
             preload_counter: 0,
             fetch_intercept: FetchInterceptState::new(),

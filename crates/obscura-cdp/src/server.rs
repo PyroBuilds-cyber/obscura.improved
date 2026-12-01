@@ -309,6 +309,10 @@ struct RemoteRoutes {
     /// Connections that sent browser-level `Target.setAutoAttach { autoAttach:
     /// true }`. They receive target lifecycle events for pages they do not own.
     observers: Vec<RemoteObserver>,
+    /// Page target -> (caller session, url) for a navigation issued through a
+    /// remote session. The owner already forwarded its real frame event to
+    /// that session, so a later target change must not synthesize a second one.
+    forwarded_navigation: HashMap<String, (String, String)>,
     /// Targets already published to observers, with their last announced url
     /// and title, so a repeated ownership sync only reports real changes.
     known: HashMap<String, crate::registry::TargetInfo>,
@@ -1002,6 +1006,7 @@ fn run_connection(
             // and move only Send protocol strings and the socket to an I/O thread.
             let (msg_tx, msg_rx) = mpsc::unbounded_channel::<ServerMessage>();
             let processor_tx = msg_tx.clone();
+            let connection_tx = processor_tx.clone();
             let (io_stop_tx, io_stop_rx) = tokio::sync::oneshot::channel::<()>();
             let (io_done_tx, io_done_rx) = tokio::sync::oneshot::channel::<()>();
             let interrupt_routes = crate::dispatch::InterruptRoutes::default();
@@ -1050,13 +1055,14 @@ fn run_connection(
                 }
             };
             let local = tokio::task::LocalSet::new();
+            let processor_owners = remote_owners.clone();
             local.block_on(&rt, async move {
                 // Run the processor in the connection future. A self-waking
                 // LocalSet task can run 61 times before Tokio services I/O,
                 // starving fetch under a continuously ready page scheduler.
                 let processor = cdp_processor_with_router(
                     msg_rx, default_context, shutdown_notify, interrupt_routes, page_target,
-                    target_registry, processor_tx, remote_owners,
+                    target_registry, processor_tx, processor_owners,
                 );
                 tokio::pin!(processor);
                 tokio::select! {
@@ -1066,6 +1072,10 @@ fn run_connection(
                     _ = io_done_rx => {}
                 }
             });
+            // The I/O branch above drops the processor future, so its own
+            // end-of-loop route cleanup never runs on a normal disconnect.
+            // Retire this connection's routes and retract its pages here.
+            retire_connection_routes(&remote_owners, &connection_tx);
             let _ = io_stop_tx.send(());
             let _ = io_thread.join();
 
@@ -1747,6 +1757,7 @@ async fn cdp_processor_with_router(
                     &text,
                     &page_id,
                     &reply_tx,
+                    &remote_owners,
                     &mut rx,
                     &mut intercept_rx,
                     &mut intercepted_paused,
@@ -1786,10 +1797,8 @@ async fn cdp_processor_with_router(
     }
 
     // This connection is going away. Other connections must stop forwarding
-    // commands to its processor.
-    let mut routes = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
-    routes.owners.retain(|_, owner| !owner.tx.same_channel(&my_msg_tx));
-    routes.observers.retain(|observer| !observer.tx.same_channel(&my_msg_tx));
+    // commands to its processor and observers must retract its pages.
+    retire_connection_routes(&remote_owners, &my_msg_tx);
 
     // A serve worker outlives its sessions, but its single V8 isolate keeps
     // the finished session's incremental-GC garbage. Collect here, when no
@@ -2037,6 +2046,7 @@ async fn handle_remote_exec(
     text: &str,
     page_id: &str,
     caller_reply_tx: &mpsc::UnboundedSender<String>,
+    remote_owners: &RemoteOwners,
     rx: &mut mpsc::UnboundedReceiver<ServerMessage>,
     intercept_rx: &mut Option<mpsc::UnboundedReceiver<obscura_js::ops::InterceptedRequest>>,
     intercepted_paused: &mut HashMap<String, PausedIntercept>,
@@ -2047,6 +2057,7 @@ async fn handle_remote_exec(
         return;
     };
     let caller_session = req.session_id.clone();
+    let was_navigation = is_navigate_method(&req);
     let owner_session = ctx
         .sessions
         .iter()
@@ -2102,6 +2113,7 @@ async fn handle_remote_exec(
     let (wrap_tx, mut wrap_rx) = mpsc::unbounded_channel::<String>();
     let caller_tx = caller_reply_tx.clone();
     let owner_sid = owner_session.clone();
+    let caller_navigation = caller_session.clone();
     tokio::task::spawn_local(async move {
         while let Some(message) = wrap_rx.recv().await {
             if let Some(out) = rewrite_session_id(&message, &owner_sid, caller_session.as_deref()) {
@@ -2110,7 +2122,7 @@ async fn handle_remote_exec(
         }
     });
 
-    if is_navigate_method(&req) {
+    if was_navigation {
         process_with_interception(
             &rewritten, ctx, &wrap_tx, rx, intercept_rx, intercepted_paused, deferred, true,
         )
@@ -2120,6 +2132,14 @@ async fn handle_remote_exec(
             && handle_fetch_resolution(&rewritten, &wrap_tx, intercepted_paused);
         if !fetch_was_resolved {
             process_cdp_message_with_pending(&rewritten, ctx, &wrap_tx, Some(pending_runtime), None).await;
+        }
+    }
+    if was_navigation && ctx.page_enabled_sessions.contains(&owner_session) {
+        if let (Some(caller), Some(page)) = (caller_navigation, ctx.get_page(page_id)) {
+            let mut routes = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
+            routes
+                .forwarded_navigation
+                .insert(page_id.to_string(), (caller, page.url_string()));
         }
     }
 }
@@ -2139,6 +2159,32 @@ fn rewrite_session_id(message: &str, from: &str, to: Option<&str>) -> Option<Str
         }
     }
     serde_json::to_string(&value).ok()
+}
+
+/// Remove a closing connection's routes and tell observers its pages are gone.
+/// Called from both the processor's exit path and `run_connection`; the latter
+/// is the normal path because dropping the processor future skips its tail.
+fn retire_connection_routes(
+    remote_owners: &RemoteOwners,
+    tx: &mpsc::UnboundedSender<ServerMessage>,
+) {
+    let mut routes = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
+    let owned_here: Vec<String> = routes
+        .owners
+        .iter()
+        .filter(|(_, owner)| owner.tx.same_channel(tx))
+        .map(|(target_id, _)| target_id.clone())
+        .collect();
+    for target_id in &owned_here {
+        routes.known.remove(target_id);
+        let event = crate::registry::TargetEvent::Destroyed(target_id.clone());
+        routes.observers.retain(|observer| {
+            !observer.tx.same_channel(tx)
+                && observer.tx.send(ServerMessage::RemoteTargetEvent(event.clone())).is_ok()
+        });
+    }
+    routes.owners.retain(|_, owner| !owner.tx.same_channel(tx));
+    routes.observers.retain(|observer| !observer.tx.same_channel(tx));
 }
 
 /// Keep the server-wide owner map current after every processed message.
@@ -2208,7 +2254,17 @@ fn sync_remote_ownership(
         });
     }
     for info in changed {
-        let event = crate::registry::TargetEvent::Changed(info);
+        // Consume the marker even when the URL differs: a stale entry must
+        // never suppress a later real navigation back to the same URL.
+        let forwarded_session = routes
+            .forwarded_navigation
+            .remove(&info.target_id)
+            .filter(|(_, url)| url == &info.url)
+            .map(|(session, _)| session);
+        let event = crate::registry::TargetEvent::Changed {
+            info,
+            forwarded_session,
+        };
         routes.observers.retain(|observer| {
             !observer.tx.same_channel(my_msg_tx)
                 && observer.tx.send(ServerMessage::RemoteTargetEvent(event.clone())).is_ok()
@@ -2256,15 +2312,19 @@ fn handle_remote_target_event(
             ));
             crate::domains::target::announce_auto_attach(ctx, &info);
         }
-        crate::registry::TargetEvent::Changed(info) => {
+        crate::registry::TargetEvent::Changed {
+            info,
+            forwarded_session,
+        } => {
             if ctx.get_page(&info.target_id).is_some()
                 || !ctx.sessions.values().any(|page| page == &info.target_id)
             {
                 return;
             }
             // Playwright's page.url() follows its main frame, not targetInfo.
-            // Replay frameNavigated on every session attached to the remote
-            // page so a navigation on the owner updates this browser's page.
+            // Replay frameNavigated on the sessions that did not already
+            // receive the owner's real event; a duplicate would make
+            // Playwright report that a navigation interrupted itself.
             let loader_id = format!("loader-{}", info.target_id);
             let frame = crate::domains::page::frame_value(
                 &info.target_id,
@@ -2278,6 +2338,7 @@ fn handle_remote_target_event(
                 .iter()
                 .filter(|(_, page)| page.as_str() == info.target_id)
                 .map(|(session, _)| session.clone())
+                .filter(|session| Some(session) != forwarded_session.as_ref())
                 .collect();
             for session in sessions {
                 ctx.pending_events.push(crate::types::CdpEvent::with_session(

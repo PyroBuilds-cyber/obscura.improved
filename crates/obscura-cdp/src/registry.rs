@@ -23,7 +23,12 @@ pub struct TargetInfo {
 #[derive(Clone, Debug)]
 pub(crate) enum TargetEvent {
     Created(TargetInfo),
-    Changed(TargetInfo),
+    Changed {
+        info: TargetInfo,
+        /// Session that already received the real navigation event from the
+        /// owner. The observer replays the frame on its other sessions only.
+        forwarded_session: Option<String>,
+    },
     Destroyed(String),
 }
 

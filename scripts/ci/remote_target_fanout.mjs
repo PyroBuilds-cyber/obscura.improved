@@ -20,6 +20,16 @@ async function waitForPages(browser, predicate, label) {
     throw new Error(`timed out waiting for ${label}`);
 }
 
+async function waitForNoPages(browser, predicate, label) {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+        const matched = browser.contexts().some(context => context.pages().some(predicate));
+        if (!matched) return;
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error(`timed out waiting for ${label}`);
+}
+
 const first = await chromium.connectOverCDP(endpoint);
 const firstContext = first.contexts()[0];
 const firstPage = await firstContext.newPage();
@@ -38,6 +48,13 @@ if (info.type !== 'page' || !info.url.includes('fanout-a')) {
     throw new Error(`remote target info was ${JSON.stringify(info)}`);
 }
 
+// Driving a page owned by another connection must not surface a duplicate
+// frame navigation; Playwright treats that as an interrupted goto.
+await visible.goto('data:text/html,<title>fanout-a2</title><h1>A2</h1>');
+if (!visible.url().includes('fanout-a2')) {
+    throw new Error(`remote navigation left the page at ${visible.url()}`);
+}
+
 const laterPage = await firstContext.newPage();
 await laterPage.goto('data:text/html,<title>fanout-b</title><h1>B</h1>');
 await waitForPages(second, page => page.url().includes('fanout-b'), 'a later page');
@@ -45,7 +62,13 @@ await waitForPages(second, page => page.url().includes('fanout-b'), 'a later pag
 const third = await chromium.connectOverCDP(endpoint);
 await waitForPages(third, page => page.url().includes('fanout-a'), 'the first page in a third browser');
 
+await first.close();
+await waitForNoPages(
+    second,
+    page => /fanout-(a2|b)/.test(page.url()),
+    'pages from the closed owner to disappear',
+);
+
 await third.close();
 await second.close();
-await first.close();
 console.log('remote target fanout: PASS');

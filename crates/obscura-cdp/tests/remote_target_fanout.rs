@@ -153,7 +153,8 @@ async fn wait_for_event(
         if let Some(index) = ws.events.iter().position(|event| {
             event["method"] == method
                 && (event["params"]["targetInfo"]["targetId"] == target_id
-                    || event["params"]["frame"]["id"] == target_id)
+                    || event["params"]["frame"]["id"] == target_id
+                    || event["params"]["targetId"] == target_id)
         }) {
             return ws.events.remove(index).unwrap();
         }
@@ -259,6 +260,18 @@ async fn playwright_two_browsers_see_each_others_pages() {
                     .is_some_and(|url| url.contains("moved")),
                 "navigation did not fan out: {changed}"
             );
+            let frame_events = second
+                .events
+                .iter()
+                .filter(|event| {
+                    event["method"] == "Page.frameNavigated"
+                        && event["params"]["frame"]["id"] == later_page
+                })
+                .count();
+            assert_eq!(
+                frame_events, 1,
+                "remote navigation must not synthesize a duplicate frame event"
+            );
 
             let targets = command(&mut second, 6, "Target.getTargets", json!({})).await;
             let ids: Vec<&str> = targets["targetInfos"]
@@ -270,6 +283,18 @@ async fn playwright_two_browsers_see_each_others_pages() {
             for target in [&first_page, &second_page, &later_page] {
                 assert!(ids.contains(&target.as_str()), "missing {target} in {ids:?}");
             }
+
+            // Losing the owning connection must retract its pages from every
+            // observer, not leave a page whose commands have nowhere to go.
+            first.inner.close(None).await.unwrap();
+            drop(first);
+            wait_for_event(
+                &mut second,
+                "Target.targetDestroyed",
+                &first_page,
+                Duration::from_secs(30),
+            )
+            .await;
         })
         .await;
 }

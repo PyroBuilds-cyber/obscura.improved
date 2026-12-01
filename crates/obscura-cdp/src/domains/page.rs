@@ -1469,6 +1469,12 @@ pub async fn handle(
 ) -> Result<Value, String> {
     match method {
         "enable" => {
+            if let Some(session) = session_id
+                .clone()
+                .or_else(|| ctx.page_socket_session.clone())
+            {
+                ctx.page_enabled_sessions.insert(session);
+            }
             // Chrome loads a new target's initial about:blank right after
             // createTarget, so by the time a client attaches and calls
             // Page.enable the page has already produced its load events.
