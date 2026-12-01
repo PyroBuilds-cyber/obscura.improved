@@ -17,6 +17,16 @@ pub struct TargetInfo {
     pub browser_context_id: String,
 }
 
+/// Lifecycle notification published after a target enters or leaves the
+/// registry. Server connections use it to fan out target events to other
+/// clients without sharing their `CdpContext`.
+#[derive(Clone, Debug)]
+pub(crate) enum TargetEvent {
+    Created(TargetInfo),
+    Changed(TargetInfo),
+    Destroyed(String),
+}
+
 #[derive(Default)]
 struct RegistryState {
     /// All live page targets, in creation order.

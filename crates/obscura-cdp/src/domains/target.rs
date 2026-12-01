@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::dispatch::CdpContext;
+use crate::registry::TargetInfo;
 use crate::types::CdpEvent;
 use crate::util::url_is_file_scheme;
 
@@ -299,41 +300,17 @@ pub async fn handle(
             Ok(json!({ "success": true }))
         }
         "setAutoAttach" => {
-            // Browser-level auto-attach announces this connection's own pages
-            // with usable sessions. Puppeteer's `browser.pages()` is populated
-            // only from session-bearing attachedToTarget events. Remote pages
-            // stay discoverable and explicitly attachable; they are not
-            // auto-attached because their Page events are not routed here.
+            // Playwright/Puppeteer populate `browser.pages()` from
+            // session-bearing attachedToTarget events. Browser-level auto-attach
+            // must therefore cover every live page, including pages owned by
+            // another connection: those sessions are routed back to the owner
+            // by the server's remote-command path.
             if parent_session_id.is_none()
                 && params.get("autoAttach").and_then(Value::as_bool).unwrap_or(false)
             {
-                let own_pages: Vec<String> = ctx.pages.iter().map(|page| page.id.clone()).collect();
-                for page_id in own_pages {
-                    let existing = ctx
-                        .sessions
-                        .iter()
-                        .find(|(_, owner)| owner.as_str() == page_id)
-                        .map(|(session_id, _)| session_id.clone());
-                    let session_id = existing.unwrap_or_else(|| ctx.next_target_session(&page_id));
-                    ctx.attach_session(session_id.clone(), page_id.clone());
-                    if let Some(page) = ctx.get_page(&page_id) {
-                        ctx.pending_events.push(CdpEvent::new(
-                            "Target.attachedToTarget",
-                            json!({
-                                "sessionId": session_id,
-                                "targetInfo": {
-                                    "targetId": page_id,
-                                    "type": "page",
-                                    "title": page.title,
-                                    "url": page.url_string(),
-                                    "attached": true,
-                                    "canAccessOpener": false,
-                                    "browserContextId": page.context.id,
-                                },
-                                "waitingForDebugger": false,
-                            }),
-                        ));
-                    }
+                ctx.sync_registry();
+                for target in ctx.registry.all() {
+                    announce_auto_attach(ctx, &target);
                 }
             }
             Ok(json!({}))
@@ -457,6 +434,39 @@ pub async fn handle(
         }
         _ => Err(format!("Unknown Target method: {}", method)),
     }
+}
+
+pub(crate) fn target_info_json(target: &TargetInfo) -> Value {
+    json!({
+        "targetId": target.target_id,
+        "type": "page",
+        "title": target.title,
+        "url": target.url,
+        "attached": true,
+        "canAccessOpener": false,
+        "browserContextId": target.browser_context_id,
+    })
+}
+
+/// Announce a session-bearing attach for one visible page. Reuses this
+/// connection's existing session when the target is already attached, so a
+/// repeated auto-attach does not orphan the route Playwright already holds.
+pub(crate) fn announce_auto_attach(ctx: &mut CdpContext, target: &TargetInfo) {
+    let session_id = ctx
+        .sessions
+        .iter()
+        .find(|(_, owner)| owner.as_str() == target.target_id)
+        .map(|(session_id, _)| session_id.clone())
+        .unwrap_or_else(|| ctx.next_target_session(&target.target_id));
+    ctx.attach_session(session_id.clone(), target.target_id.clone());
+    ctx.pending_events.push(CdpEvent::new(
+        "Target.attachedToTarget",
+        json!({
+            "sessionId": session_id,
+            "targetInfo": target_info_json(target),
+            "waitingForDebugger": false,
+        }),
+    ));
 }
 
 /// Detach the target's sessions, announce destruction, and release its state.

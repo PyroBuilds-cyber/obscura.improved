@@ -70,6 +70,7 @@ integration_tests!(
     page_frame_contract,
     page_websocket,
     page_websocket_target,
+    remote_target_fanout,
     runtime_by_value_undefined,
     runtime_console_events,
     runtime_get_properties_objectid_escaping,

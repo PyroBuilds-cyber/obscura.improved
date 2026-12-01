@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use futures_util::{SinkExt, StreamExt};
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::sync::Notify;
@@ -285,6 +285,10 @@ enum ServerMessage {
         page_id: String,
         reply_tx: mpsc::UnboundedSender<String>,
     },
+    /// A page target appeared or disappeared on another connection. Observers
+    /// that enabled browser-level auto-attach turn this into target events for
+    /// their own client, with a session id valid on this connection.
+    RemoteTargetEvent(crate::registry::TargetEvent),
 }
 
 #[derive(Clone)]
@@ -293,8 +297,30 @@ struct RemoteOwner {
     thread_id: std::thread::ThreadId,
 }
 
-/// Page target id -> the owning connection's processor channel and thread.
-type RemoteOwners = Arc<std::sync::Mutex<HashMap<String, RemoteOwner>>>;
+#[derive(Clone)]
+struct RemoteObserver {
+    tx: mpsc::UnboundedSender<ServerMessage>,
+}
+
+#[derive(Default)]
+struct RemoteRoutes {
+    /// Page target id -> the owning connection's processor channel and thread.
+    owners: HashMap<String, RemoteOwner>,
+    /// Connections that sent browser-level `Target.setAutoAttach { autoAttach:
+    /// true }`. They receive target lifecycle events for pages they do not own.
+    observers: Vec<RemoteObserver>,
+    /// Targets already published to observers, with their last announced url
+    /// and title, so a repeated ownership sync only reports real changes.
+    known: HashMap<String, crate::registry::TargetInfo>,
+}
+
+impl RemoteRoutes {
+    fn owner(&self, target_id: &str) -> Option<RemoteOwner> {
+        self.owners.get(target_id).cloned()
+    }
+}
+
+type RemoteOwners = Arc<std::sync::Mutex<RemoteRoutes>>;
 
 pub async fn start(port: u16) -> anyhow::Result<()> {
     start_with_options(port, None, false).await
@@ -510,7 +536,7 @@ pub async fn start_with_serve_options_limit_and_ready_file(
     // shares these so Target.getTargets on any WebSocket and /json/list see
     // the same live pages, and a page id minted anywhere is unique.
     let target_registry = TargetRegistry::default();
-    let remote_owners: RemoteOwners = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let remote_owners: RemoteOwners = Arc::new(std::sync::Mutex::new(RemoteRoutes::default()));
 
     // Ctrl-C / graceful shutdown coordination.
     let shutdown_flag = Arc::new(AtomicBool::new(false));
@@ -1729,6 +1755,9 @@ async fn cdp_processor_with_router(
                 )
                 .await;
             }
+            ServerMessage::RemoteTargetEvent(event) => {
+                handle_remote_target_event(&mut ctx, event, connection_reply_tx.as_ref());
+            }
         }
 
         if let (Some(reply_tx), Some((session_id, url, method, body))) = (
@@ -1758,10 +1787,9 @@ async fn cdp_processor_with_router(
 
     // This connection is going away. Other connections must stop forwarding
     // commands to its processor.
-    remote_owners
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|_, owner| !owner.tx.same_channel(&my_msg_tx));
+    let mut routes = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
+    routes.owners.retain(|_, owner| !owner.tx.same_channel(&my_msg_tx));
+    routes.observers.retain(|observer| !observer.tx.same_channel(&my_msg_tx));
 
     // A serve worker outlives its sessions, but its single V8 isolate keeps
     // the finished session's incremental-GC garbage. Collect here, when no
@@ -1795,7 +1823,7 @@ async fn cdp_processor(
         page_target,
         TargetRegistry::default(),
         my_msg_tx,
-        Arc::new(std::sync::Mutex::new(HashMap::new())),
+        Arc::new(std::sync::Mutex::new(RemoteRoutes::default())),
     )
     .await
 }
@@ -1899,8 +1927,7 @@ fn forward_remote_cdp(
         let owner = remote_owners
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(target_id)
-            .cloned();
+            .owner(target_id);
         let Some(owner) = owner else { return false };
         let forwarded = ServerMessage::RemoteExec {
             text: cdp_msg.text.clone(),
@@ -1941,8 +1968,7 @@ fn forward_remote_cdp(
         let owner = remote_owners
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&page_id)
-            .cloned();
+            .owner(&page_id);
         let Some(owner) = owner else { return false };
         let forwarded = ServerMessage::RemoteExec {
             text: cdp_msg.text.clone(),
@@ -1981,8 +2007,7 @@ fn forward_remote_cdp(
     let owner = remote_owners
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(page_id)
-        .cloned();
+        .owner(page_id);
     let Some(owner) = owner else { return false };
     let forwarded = ServerMessage::RemoteExec {
         text: cdp_msg.text.clone(),
@@ -2032,6 +2057,45 @@ async fn handle_remote_exec(
             ctx.attach_session(session_id.clone(), page_id.to_string());
             session_id
         });
+    // The owner has already enabled Page on its own session, so its global
+    // "navigation events emitted" flag suppresses the frameNavigated replay a
+    // newly attached Playwright page needs to initialize its main frame.
+    if req.method == "Page.enable" {
+        if let Some(page) = ctx.get_page(page_id) {
+            let loader_id = ctx
+                .current_loader_ids
+                .get(page_id)
+                .cloned()
+                .unwrap_or_else(|| format!("loader-{page_id}"));
+            let frame = crate::domains::page::frame_value(
+                &page.frame_id,
+                None,
+                &loader_id,
+                &page.url_string(),
+                "text/html",
+            );
+            ctx.pending_events.push(crate::types::CdpEvent {
+                method: "Page.frameNavigated".into(),
+                params: json!({ "frame": frame, "type": "Navigation" }),
+                session_id: Some(owner_session.clone()),
+            });
+        }
+    }
+    // Runtime.enable is tracked per owner session, so a remote observer's enable
+    // would otherwise get no default execution context and Playwright would
+    // never finish initializing the attached page.
+    if req.method == "Runtime.enable" {
+        ctx.ensure_default_context(page_id);
+        let events = ctx
+            .contexts_for_page(page_id)
+            .filter(|context| context.is_default)
+            .map(|context| crate::domains::runtime::execution_context_created_event(
+                context,
+                Some(owner_session.clone()),
+            ))
+            .collect::<Vec<_>>();
+        ctx.pending_events.extend(events);
+    }
     req.session_id = Some(owner_session.clone());
     let rewritten = serde_json::to_string(&req).unwrap_or_else(|_| text.to_string());
 
@@ -2084,20 +2148,173 @@ fn sync_remote_ownership(
     my_msg_tx: &mpsc::UnboundedSender<ServerMessage>,
     thread_id: std::thread::ThreadId,
 ) {
-    let mut owners = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
-    owners.retain(|id, owner| {
+    let mut routes = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
+    routes.owners.retain(|id, owner| {
         if ctx.pages.iter().any(|page| &page.id == id) {
             true
         } else {
             !owner.tx.same_channel(my_msg_tx)
         }
     });
-    for page in &ctx.pages {
-        owners.insert(page.id.clone(), RemoteOwner {
+    let live: HashSet<String> = routes.owners.keys().cloned().collect();
+    let disappeared: Vec<String> = routes
+        .known
+        .keys()
+        .filter(|id| !live.contains(*id))
+        .cloned()
+        .collect();
+    routes.known.retain(|id, _| live.contains(id));
+
+    let infos: Vec<crate::registry::TargetInfo> = ctx
+        .pages
+        .iter()
+        .map(|page| crate::registry::TargetInfo {
+            target_id: page.id.clone(),
+            title: page.title.clone(),
+            url: page.url_string(),
+            browser_context_id: page.context.id.clone(),
+        })
+        .collect();
+    let created: Vec<crate::registry::TargetInfo> = infos
+        .iter()
+        .filter(|info| !routes.known.contains_key(&info.target_id))
+        .cloned()
+        .collect();
+    let changed: Vec<crate::registry::TargetInfo> = infos
+        .iter()
+        .filter(|info| routes.known.get(&info.target_id).is_some_and(|known| known != *info))
+        .cloned()
+        .collect();
+    for info in &infos {
+        routes.known.insert(info.target_id.clone(), info.clone());
+        routes.owners.insert(info.target_id.clone(), RemoteOwner {
             tx: my_msg_tx.clone(),
             thread_id,
         });
     }
+
+    for target_id in disappeared {
+        let event = crate::registry::TargetEvent::Destroyed(target_id);
+        routes.observers.retain(|observer| {
+            !observer.tx.same_channel(my_msg_tx)
+                && observer.tx.send(ServerMessage::RemoteTargetEvent(event.clone())).is_ok()
+        });
+    }
+    for info in created {
+        let event = crate::registry::TargetEvent::Created(info);
+        routes.observers.retain(|observer| {
+            !observer.tx.same_channel(my_msg_tx)
+                && observer.tx.send(ServerMessage::RemoteTargetEvent(event.clone())).is_ok()
+        });
+    }
+    for info in changed {
+        let event = crate::registry::TargetEvent::Changed(info);
+        routes.observers.retain(|observer| {
+            !observer.tx.same_channel(my_msg_tx)
+                && observer.tx.send(ServerMessage::RemoteTargetEvent(event.clone())).is_ok()
+        });
+    }
+}
+
+/// Record browser-level auto-attach for target-event fanout. The command's own
+/// dispatcher still announces the pages that already exist; this subscription
+/// covers pages that appear later on other connections.
+fn record_target_observer(
+    req: &CdpRequest,
+    remote_owners: &RemoteOwners,
+    tx: &mpsc::UnboundedSender<ServerMessage>,
+) {
+    if req.method != "Target.setAutoAttach" || req.session_id.is_some() {
+        return;
+    }
+    let enabled = req.params.get("autoAttach").and_then(Value::as_bool) == Some(true);
+    let mut routes = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
+    routes.observers.retain(|observer| !observer.tx.same_channel(tx));
+    if enabled {
+        routes.observers.push(RemoteObserver { tx: tx.clone() });
+    }
+}
+
+/// Turn a target lifecycle notification from another connection into the
+/// events this connection's client would receive from Chromium. The session
+/// id is allocated locally, so commands sent on it route back to the owner.
+fn handle_remote_target_event(
+    ctx: &mut CdpContext,
+    event: crate::registry::TargetEvent,
+    reply_tx: Option<&mpsc::UnboundedSender<String>>,
+) {
+    match event {
+        crate::registry::TargetEvent::Created(info) => {
+            if ctx.get_page(&info.target_id).is_some()
+                || !ctx.registry.all().iter().any(|target| target.target_id == info.target_id)
+            {
+                return;
+            }
+            ctx.pending_events.push(crate::types::CdpEvent::new(
+                "Target.targetCreated",
+                json!({ "targetInfo": crate::domains::target::target_info_json(&info) }),
+            ));
+            crate::domains::target::announce_auto_attach(ctx, &info);
+        }
+        crate::registry::TargetEvent::Changed(info) => {
+            if ctx.get_page(&info.target_id).is_some()
+                || !ctx.sessions.values().any(|page| page == &info.target_id)
+            {
+                return;
+            }
+            // Playwright's page.url() follows its main frame, not targetInfo.
+            // Replay frameNavigated on every session attached to the remote
+            // page so a navigation on the owner updates this browser's page.
+            let loader_id = format!("loader-{}", info.target_id);
+            let frame = crate::domains::page::frame_value(
+                &info.target_id,
+                None,
+                &loader_id,
+                &info.url,
+                "text/html",
+            );
+            let sessions: Vec<String> = ctx
+                .sessions
+                .iter()
+                .filter(|(_, page)| page.as_str() == info.target_id)
+                .map(|(session, _)| session.clone())
+                .collect();
+            for session in sessions {
+                ctx.pending_events.push(crate::types::CdpEvent::with_session(
+                    "Page.frameNavigated",
+                    json!({ "frame": frame.clone(), "type": "Navigation" }),
+                    session,
+                ));
+            }
+            ctx.pending_events.push(crate::types::CdpEvent::new(
+                "Target.targetInfoChanged",
+                json!({ "targetInfo": crate::domains::target::target_info_json(&info) }),
+            ));
+        }
+        crate::registry::TargetEvent::Destroyed(target_id) => {
+            if ctx.get_page(&target_id).is_some() {
+                return;
+            }
+            let sessions: Vec<String> = ctx
+                .sessions
+                .iter()
+                .filter(|(_, owner)| owner.as_str() == target_id)
+                .map(|(session, _)| session.clone())
+                .collect();
+            for session in sessions {
+                ctx.detach_session(&session);
+                ctx.pending_events.push(crate::types::CdpEvent::new(
+                    "Target.detachedFromTarget",
+                    json!({ "sessionId": session, "targetId": target_id }),
+                ));
+            }
+            ctx.pending_events.push(crate::types::CdpEvent::new(
+                "Target.targetDestroyed",
+                json!({ "targetId": target_id }),
+            ));
+        }
+    }
+    forward_pending_events(ctx, reply_tx);
 }
 
 fn emit_intercepted_request(
@@ -2819,6 +3036,12 @@ async fn process_with_interception(
                             deferred.push_back(ServerMessage::RemoteExec { text, page_id, reply_tx });
                         }
                     }
+                    ServerMessage::RemoteTargetEvent(event) => {
+                        // Target lifecycle events are protocol-only; deliver
+                        // them after this navigation rather than mutating the
+                        // navigating connection's session table mid-load.
+                        deferred.push_back(ServerMessage::RemoteTargetEvent(event));
+                    }
                     ServerMessage::Cdp(msg) => {
                         if let Ok(command) = serde_json::from_str::<CdpRequest>(&msg.text) {
                             if command.method == "Fetch.disable" {
@@ -3145,6 +3368,9 @@ async fn process_cdp_message_with_pending(
     tracing::debug!("CDP: {} (id={}, s={:?})", req.method, req.id, req.session_id);
 
     service_live_page_render_resources(ctx);
+    if let Some((owners, tx, _)) = owner_sync {
+        record_target_observer(&req, owners, tx);
+    }
     let mut evaluation = None;
     let is_awaited = matches!(req.method.as_str(), "Runtime.evaluate" | "Runtime.callFunctionOn")
         && req.params.get("awaitPromise").and_then(|value| value.as_bool()) == Some(true);
@@ -3248,7 +3474,7 @@ fn fast_path_response(
                 let owner_thread = remote_owners
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .get(page)
+                    .owner(page)
                     .map(|owner| owner.thread_id)
                     .unwrap_or(owner);
                 obscura_js::cdp_watchdog::interrupt(owner_thread, page);
@@ -3374,7 +3600,7 @@ async fn handle_connection_ws(
                             let owner_thread = remote_owners
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .get(&page)
+                                .owner(&page)
                                 .map(|owner| owner.thread_id)
                                 .unwrap_or(connection_thread);
                             obscura_js::cdp_watchdog::preempt_after(
@@ -3409,7 +3635,7 @@ mod tests {
     }
 
     fn test_remote_owners() -> super::RemoteOwners {
-        std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()))
+        std::sync::Arc::new(std::sync::Mutex::new(super::RemoteRoutes::default()))
     }
 
     struct InputTestConnection {

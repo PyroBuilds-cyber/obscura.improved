@@ -1,0 +1,275 @@
+//! Two Playwright-style browser connections must each see every page.
+//!
+//! Playwright's `browser.pages()` is populated from `Target.attachedToTarget`
+//! events. The browser-level `Target.setAutoAttach` call has to announce pages
+//! owned by another connection, and pages created later have to be fanned out
+//! to the other connection with a session that routes back to the owner.
+
+use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+struct Ws {
+    inner: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    replies: HashMap<u64, Value>,
+    events: VecDeque<Value>,
+}
+
+impl Ws {
+    fn new(
+        inner: tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> Self {
+        Self {
+            inner,
+            replies: HashMap::new(),
+            events: VecDeque::new(),
+        }
+    }
+}
+
+async fn start_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    tokio::task::spawn_local(async move {
+        let _ = obscura_cdp::server::start_with_full_serve_options(
+            port, "127.0.0.1", None, false, None, false, None, true,
+        )
+        .await;
+    });
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return port;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("CDP server did not start");
+}
+
+async fn connect_browser(port: u16) -> Ws {
+    let (inner, _) = connect_async(format!("ws://127.0.0.1:{port}/devtools/browser"))
+        .await
+        .unwrap();
+    Ws::new(inner)
+}
+
+async fn send(ws: &mut Ws, message: Value) {
+    ws.inner
+        .send(Message::Text(message.to_string().into()))
+        .await
+        .unwrap();
+}
+
+/// Read until the reply for `id`, buffering target events for later assertions.
+async fn response(ws: &mut Ws, id: u64, within: Duration) -> Value {
+    if let Some(reply) = ws.replies.remove(&id) {
+        return reply;
+    }
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let frame = tokio::time::timeout_at(deadline, ws.inner.next())
+            .await
+            .unwrap_or_else(|_| panic!("no response to command {id} within {within:?}"))
+            .expect("connection closed")
+            .expect("CDP WebSocket read");
+        let Message::Text(text) = frame else { continue };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        if value["id"].as_u64() == Some(id) {
+            return value;
+        }
+        if value.get("method").is_some() {
+            ws.events.push_back(value);
+        }
+    }
+}
+
+async fn command(ws: &mut Ws, id: u64, method: &str, params: Value) -> Value {
+    send(ws, json!({ "id": id, "method": method, "params": params })).await;
+    let reply = response(ws, id, Duration::from_secs(10)).await;
+    assert!(
+        reply.get("error").is_none(),
+        "{method} failed: {}",
+        reply["error"]
+    );
+    reply["result"].clone()
+}
+
+async fn create_page(ws: &mut Ws, id: u64) -> String {
+    let created = command(
+        ws,
+        id,
+        "Target.createTarget",
+        json!({ "url": "about:blank" }),
+    )
+    .await;
+    created["targetId"].as_str().unwrap().to_string()
+}
+
+/// Wait for an attachedToTarget event naming `target_id`, return its session.
+async fn attached_session(ws: &mut Ws, target_id: &str, within: Duration) -> String {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if let Some(index) = ws.events.iter().position(|event| {
+            event["method"] == "Target.attachedToTarget"
+                && event["params"]["targetInfo"]["targetId"] == target_id
+        }) {
+            let event = ws.events.remove(index).unwrap();
+            return event["params"]["sessionId"].as_str().unwrap().to_string();
+        }
+        let frame = tokio::time::timeout_at(deadline, ws.inner.next())
+            .await
+            .unwrap_or_else(|_| {
+                panic!("no attachedToTarget for {target_id} within {within:?}")
+            })
+            .expect("connection closed")
+            .expect("CDP WebSocket read");
+        if let Message::Text(text) = frame {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value.get("method").is_some() {
+                ws.events.push_back(value);
+            } else if let Some(id) = value["id"].as_u64() {
+                ws.replies.insert(id, value);
+            }
+        }
+    }
+}
+
+async fn wait_for_event(
+    ws: &mut Ws,
+    method: &str,
+    target_id: &str,
+    within: Duration,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if let Some(index) = ws.events.iter().position(|event| {
+            event["method"] == method
+                && (event["params"]["targetInfo"]["targetId"] == target_id
+                    || event["params"]["frame"]["id"] == target_id)
+        }) {
+            return ws.events.remove(index).unwrap();
+        }
+        let frame = tokio::time::timeout_at(deadline, ws.inner.next())
+            .await
+            .unwrap_or_else(|_| panic!("no {method} for {target_id}"))
+            .expect("connection closed")
+            .expect("CDP WebSocket read");
+        if let Message::Text(text) = frame {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value.get("method").is_some() {
+                ws.events.push_back(value);
+            } else if let Some(id) = value["id"].as_u64() {
+                ws.replies.insert(id, value);
+            }
+        }
+    }
+}
+
+async fn evaluate(ws: &mut Ws, id: u64, session: &str, expression: &str) -> Value {
+    send(
+        ws,
+        json!({
+            "id": id,
+            "sessionId": session,
+            "method": "Runtime.evaluate",
+            "params": { "expression": expression, "returnByValue": true },
+        }),
+    )
+    .await;
+    let reply = response(ws, id, Duration::from_secs(10)).await;
+    assert!(reply.get("error").is_none(), "evaluate failed: {reply}");
+    reply["result"].clone()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn playwright_two_browsers_see_each_others_pages() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let port = start_server().await;
+            let mut first = connect_browser(port).await;
+            let first_page = create_page(&mut first, 1).await;
+
+            let mut second = connect_browser(port).await;
+            let second_page = create_page(&mut second, 1).await;
+
+            // Playwright's TargetManager order: discover, then auto-attach.
+            command(&mut second, 2, "Target.setDiscoverTargets", json!({ "discover": true }))
+                .await;
+            command(
+                &mut second,
+                3,
+                "Target.setAutoAttach",
+                json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }),
+            )
+            .await;
+
+            let remote_session = attached_session(&mut second, &first_page, Duration::from_secs(10)).await;
+            let evaluated = evaluate(&mut second, 4, &remote_session, "40 + 2").await;
+            assert_eq!(
+                evaluated["result"]["value"].as_f64(),
+                Some(42.0),
+                "remote auto-attach session must route commands to the owner: {evaluated}"
+            );
+
+            let later_page = create_page(&mut first, 2).await;
+            wait_for_event(
+                &mut second,
+                "Target.targetCreated",
+                &later_page,
+                Duration::from_secs(10),
+            )
+            .await;
+            let later_session = attached_session(&mut second, &later_page, Duration::from_secs(10)).await;
+            let evaluated = evaluate(&mut second, 5, &later_session, "'later page'").await;
+            assert_eq!(
+                evaluated["result"]["value"],
+                json!("later page"),
+                "a page created after auto-attach must be fanned out: {evaluated}"
+            );
+
+            // A navigation on the owner must update the observer's frame URL,
+            // which is where Playwright's page.url() reads it.
+            send(&mut second, json!({
+                "id": 6,
+                "sessionId": later_session,
+                "method": "Page.navigate",
+                "params": { "url": "data:text/html,<title>later</title>moved" },
+            }))
+            .await;
+            let navigated = response(&mut second, 6, Duration::from_secs(10)).await;
+            assert!(navigated.get("error").is_none(), "remote navigate failed: {navigated}");
+            let changed = wait_for_event(
+                &mut second,
+                "Target.targetInfoChanged",
+                &later_page,
+                Duration::from_secs(10),
+            )
+            .await;
+            assert!(
+                changed["params"]["targetInfo"]["url"]
+                    .as_str()
+                    .is_some_and(|url| url.contains("moved")),
+                "navigation did not fan out: {changed}"
+            );
+
+            let targets = command(&mut second, 6, "Target.getTargets", json!({})).await;
+            let ids: Vec<&str> = targets["targetInfos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|target| target["targetId"].as_str())
+                .collect();
+            for target in [&first_page, &second_page, &later_page] {
+                assert!(ids.contains(&target.as_str()), "missing {target} in {ids:?}");
+            }
+        })
+        .await;
+}
