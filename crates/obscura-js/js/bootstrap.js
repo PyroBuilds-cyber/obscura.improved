@@ -10720,15 +10720,30 @@ globalThis.getComputedStyle = (el, pseudo = '') => {
         && snapshot.viewportWidth === viewportWidth && snapshot.viewportHeight === viewportHeight
         && (snapshot.complete || (property && snapshot.rendered
             && Object.prototype.hasOwnProperty.call(snapshot.rendered, property)))) return;
+    const sameFrame = snapshot.epoch === _domMutationEpoch
+      && snapshot.viewportWidth === viewportWidth
+      && snapshot.viewportHeight === viewportHeight
+      && !hasRunningAnimation;
     snapshot.epoch = _domMutationEpoch;
     snapshot.viewportWidth = viewportWidth;
     snapshot.viewportHeight = viewportHeight;
+    const previousRendered = snapshot.rendered;
     snapshot.rendered = null;
     snapshot.complete = true;
     if (typeof __obscuraCore.ops.op_computed_style === 'function' && el?._nid != null) {
       try {
         const raw = __obscuraCore.ops.op_computed_style(String(el._nid | 0), pseudo, property, _realmFrameId);
-        if (raw) [snapshot.complete, snapshot.rendered] = JSON.parse(raw);
+        if (raw) {
+          let complete, rendered;
+          [complete, rendered] = JSON.parse(raw);
+          // A property-specific read returns one value. Keep values already
+          // fetched for this element/epoch so alternating display/visibility
+          // probes do not round-trip to native for the same property twice.
+          if (!complete && sameFrame && previousRendered && rendered)
+            rendered = Object.assign(previousRendered, rendered);
+          snapshot.complete = complete;
+          snapshot.rendered = rendered;
+        }
       } catch (e) {}
     }
     snapshot.names = snapshot.rendered ? Object.keys(snapshot.rendered) : [];

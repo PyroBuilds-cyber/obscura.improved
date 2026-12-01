@@ -4767,7 +4767,13 @@ impl NonGeometricStyleCache {
     pub fn resolve(
         &mut self, tree: &DomTree, id: NodeId, property: &str,
     ) -> Option<HashMap<&'static str, String>> {
-        self.resolve_style(tree, id, property).map(crate::paint::non_geometric_computed_style)
+        let (name, value) = crate::paint::non_geometric_computed_property(
+            self.resolve_style(tree, id, property)?,
+            property,
+        )?;
+        let mut out = HashMap::with_capacity(1);
+        out.insert(name, value);
+        Some(out)
     }
 
     fn resolve_style(
@@ -16465,14 +16471,15 @@ mod tests {
         let mut cache = NonGeometricStyleCache::new(
             &tree, (400.0, 200.0), crate::CssMediaType::Screen, &sheets,
         ).unwrap();
-        let result = cache.resolve(&tree, id, "display").unwrap();
-        assert_eq!(result["display"], "none");
-        assert_eq!(result["visibility"], "hidden");
-        assert_eq!(result["color"], "rgb(0, 0, 255)");
         let expected = full.computed_style(id).unwrap();
-        for (property, value) in result {
-            assert_eq!(value, expected[property], "hidden input {property}");
+        for property in ["display", "visibility", "color"] {
+            let result = cache.resolve(&tree, id, property).unwrap();
+            assert_eq!(result.len(), 1, "only the requested property is returned");
+            assert_eq!(result[property], expected[property], "hidden input {property}");
         }
+        assert_eq!(cache.resolve(&tree, id, "display").unwrap()["display"], "none");
+        assert_eq!(cache.resolve(&tree, id, "visibility").unwrap()["visibility"], "hidden");
+        assert_eq!(cache.resolve(&tree, id, "color").unwrap()["color"], "rgb(0, 0, 255)");
     }
 
     #[test]

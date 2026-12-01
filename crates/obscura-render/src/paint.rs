@@ -2852,101 +2852,127 @@ impl PreparedRender {
 }
 
 pub(crate) fn non_geometric_computed_style(style: &crate::LayoutStyle) -> HashMap<&'static str, String> {
-    let mut out = HashMap::new();
-
-    out.insert("display", computed_display(style).to_string());
-    out.insert(
-        "float",
-        match style.float {
-            Some(crate::Float::Left) => "left",
-            Some(crate::Float::Right) => "right",
-            None => "none",
+    let mut out = HashMap::with_capacity(13);
+    for property in NON_GEOMETRIC_PROPERTIES {
+        if let Some((name, value)) = non_geometric_computed_property(style, property) {
+            out.insert(name, value);
         }
-        .to_string(),
-    );
-    out.insert(
-        "clear",
-        match style.clear {
-            Some(crate::Clear::Left) => "left",
-            Some(crate::Clear::Right) => "right",
-            Some(crate::Clear::Both) => "both",
-            None => "none",
-        }
-        .to_string(),
-    );
-    out.insert(
-        "position",
-        if style.position_fixed {
-            "fixed"
-        } else if style.position_sticky {
-            "sticky"
-        } else {
-            match style.position {
-                Some(taffy::Position::Absolute) => "absolute",
-                Some(taffy::Position::Relative) => "relative",
-                _ => "static",
-            }
-        }
-        .to_string(),
-    );
-    out.insert(
-        "z-index",
-        style
-            .z_index
-            .map_or_else(|| "auto".to_string(), |v| v.to_string()),
-    );
-    out.insert(
-        "visibility",
-        if style.visibility_hidden.unwrap_or(style.computed_visibility_hidden) {
-            "hidden"
-        } else {
-            "visible"
-        }
-        .to_string(),
-    );
-    out.insert(
-        "pointer-events",
-        if style.pointer_events_none.unwrap_or(false) {
-            "none"
-        } else {
-            "auto"
-        }
-        .to_string(),
-    );
-    out.insert("opacity", css_number(style.opacity.unwrap_or(1.0)));
-    out.insert(
-        "background-color",
-        css_color(style.background_color.unwrap_or([0, 0, 0, 0])),
-    );
-    out.insert(
-        "background-origin",
-        match style.background_origin {
-            crate::BackgroundOrigin::BorderBox => "border-box",
-            crate::BackgroundOrigin::PaddingBox => "padding-box",
-            crate::BackgroundOrigin::ContentBox => "content-box",
-        }
-        .to_string(),
-    );
-    out.insert(
-        "background-clip",
-        match style.background_clip {
-            crate::BackgroundClip::BorderBox => "border-box",
-            crate::BackgroundClip::PaddingBox => "padding-box",
-            crate::BackgroundClip::ContentBox => "content-box",
-            crate::BackgroundClip::Text => "text",
-        }
-        .to_string(),
-    );
-    out.insert("color", css_color(style.color.unwrap_or([0, 0, 0, 255])));
-    out.insert(
-        "direction",
-        match style.direction.unwrap_or(taffy::Direction::Ltr) {
-            taffy::Direction::Rtl => "rtl",
-            taffy::Direction::Ltr => "ltr",
-        }
-        .to_string(),
-    );
+    }
     out
+}
+
+const NON_GEOMETRIC_PROPERTIES: [&str; 13] = [
+    "display", "float", "clear", "position", "z-index", "visibility",
+    "pointer-events", "opacity", "background-color", "background-origin",
+    "background-clip", "color", "direction",
+];
+
+/// Resolve exactly one frequently read non-geometric property. Callers that
+/// need a single value (notably Playwright's visibility probes) must not pay
+/// for the thirteen strings `non_geometric_computed_style` allocates.
+pub(crate) fn non_geometric_computed_property(
+    style: &crate::LayoutStyle,
+    property: &str,
+) -> Option<(&'static str, String)> {
+    let value = match property {
+        "display" => ("display", computed_display(style).to_string()),
+        "float" => (
+            "float",
+            match style.float {
+                Some(crate::Float::Left) => "left",
+                Some(crate::Float::Right) => "right",
+                None => "none",
+            }
+            .to_string(),
+        ),
+        "clear" => (
+            "clear",
+            match style.clear {
+                Some(crate::Clear::Left) => "left",
+                Some(crate::Clear::Right) => "right",
+                Some(crate::Clear::Both) => "both",
+                None => "none",
+            }
+            .to_string(),
+        ),
+        "position" => (
+            "position",
+            if style.position_fixed {
+                "fixed"
+            } else if style.position_sticky {
+                "sticky"
+            } else {
+                match style.position {
+                    Some(taffy::Position::Absolute) => "absolute",
+                    Some(taffy::Position::Relative) => "relative",
+                    _ => "static",
+                }
+            }
+            .to_string(),
+        ),
+        "z-index" => (
+            "z-index",
+            style
+                .z_index
+                .map_or_else(|| "auto".to_string(), |v| v.to_string()),
+        ),
+        "visibility" => (
+            "visibility",
+            if style
+                .visibility_hidden
+                .unwrap_or(style.computed_visibility_hidden)
+            {
+                "hidden"
+            } else {
+                "visible"
+            }
+            .to_string(),
+        ),
+        "pointer-events" => (
+            "pointer-events",
+            if style.pointer_events_none.unwrap_or(false) {
+                "none"
+            } else {
+                "auto"
+            }
+            .to_string(),
+        ),
+        "opacity" => ("opacity", css_number(style.opacity.unwrap_or(1.0))),
+        "background-color" => (
+            "background-color",
+            css_color(style.background_color.unwrap_or([0, 0, 0, 0])),
+        ),
+        "background-origin" => (
+            "background-origin",
+            match style.background_origin {
+                crate::BackgroundOrigin::BorderBox => "border-box",
+                crate::BackgroundOrigin::PaddingBox => "padding-box",
+                crate::BackgroundOrigin::ContentBox => "content-box",
+            }
+            .to_string(),
+        ),
+        "background-clip" => (
+            "background-clip",
+            match style.background_clip {
+                crate::BackgroundClip::BorderBox => "border-box",
+                crate::BackgroundClip::PaddingBox => "padding-box",
+                crate::BackgroundClip::ContentBox => "content-box",
+                crate::BackgroundClip::Text => "text",
+            }
+            .to_string(),
+        ),
+        "color" => ("color", css_color(style.color.unwrap_or([0, 0, 0, 255]))),
+        "direction" => (
+            "direction",
+            match style.direction.unwrap_or(taffy::Direction::Ltr) {
+                taffy::Direction::Rtl => "rtl",
+                taffy::Direction::Ltr => "ltr",
+            }
+            .to_string(),
+        ),
+        _ => return None,
+    };
+    Some(value)
 }
 
 fn css_initial_values() -> &'static [(&'static str, &'static str)] {
@@ -12832,6 +12858,28 @@ mod tests {
     use crate::dom::layout_dom_with_web_fonts;
     use obscura_dom::tree::ShadowRootMode;
     use obscura_dom::tree_sink::parse_html;
+
+    #[test]
+    fn single_property_reads_match_the_bulk_non_geometric_snapshot() {
+        let style = crate::LayoutStyle {
+            display: crate::Display::Flex,
+            float: Some(crate::Float::Left),
+            clear: Some(crate::Clear::Both),
+            position: Some(taffy::Position::Relative),
+            z_index: Some(7),
+            opacity: Some(0.5),
+            color: Some([1, 2, 3, 255]),
+            ..Default::default()
+        };
+        let all = non_geometric_computed_style(&style);
+        for property in NON_GEOMETRIC_PROPERTIES {
+            let (name, value) = non_geometric_computed_property(&style, property)
+                .expect("every supported property has a single-value reader");
+            assert_eq!(name, property);
+            assert_eq!(all.get(name), Some(&value), "{property}");
+        }
+        assert!(non_geometric_computed_property(&style, "width").is_none());
+    }
 
     #[test]
     fn raster_resize_matches_legacy_triangle_pixels() {
