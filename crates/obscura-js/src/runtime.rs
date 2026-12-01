@@ -1856,7 +1856,11 @@ impl ObscuraJsRuntime {
             format!(
                 "globalThis.__obscura_viewport_w={width};\
                  globalThis.__obscura_viewport_h={height};\
-                 globalThis.innerWidth={width};globalThis.innerHeight={height};\
+                 if(typeof globalThis.__obscura_apply_viewport==='function'){{\
+                   globalThis.__obscura_apply_viewport({width},{height});\
+                 }}else{{\
+                   globalThis.innerWidth={width};globalThis.innerHeight={height};\
+                 }}\
                  globalThis.__obscura_recompute_media_queries();\
                  if(globalThis.visualViewport){{\
                    globalThis.visualViewport.width={width};\
@@ -6389,6 +6393,21 @@ mod tests {
         rt.set_screen_size_override(Some((1400.0, 900.0)), true);
         assert_eq!(rt.evaluate("[Reflect.ownKeys(window).includes('__obscura_screen_w'), screen.width]").unwrap(),
             serde_json::json!([false, 1400]));
+    }
+
+    #[test]
+    fn viewport_updates_keep_outer_window_at_least_as_large_as_inner() {
+        let mut rt = setup_runtime("<p>viewport</p>");
+        for (width, height) in [(1280.0, 720.0), (1366.0, 900.0), (390.0, 844.0)] {
+            rt.set_viewport(width, height);
+            assert_eq!(
+                rt.evaluate(
+                    "[innerWidth, innerHeight, outerWidth >= innerWidth, outerHeight >= innerHeight]"
+                ).unwrap(),
+                serde_json::json!([width as i64, height as i64, true, true]),
+                "viewport {width}x{height}"
+            );
+        }
     }
 
     #[test]

@@ -8988,6 +8988,19 @@ function _applyScreenSize(w, h, emulated) {
     globalThis.screen = new Screen(w, h, w, emulated ? h : h - 40);
   }
 }
+function _applyViewportSize(w, h) {
+  globalThis.innerWidth = w;
+  globalThis.innerHeight = h;
+  // A browser window can never be smaller than its viewport. Headless Chrome
+  // reports outer == inner when no OS window chrome is present.
+  const availW = globalThis.screen && Number.isFinite(globalThis.screen.availWidth)
+    ? globalThis.screen.availWidth : w;
+  const availH = globalThis.screen && Number.isFinite(globalThis.screen.availHeight)
+    ? globalThis.screen.availHeight : h;
+  globalThis.outerWidth = Math.max(w, availW);
+  globalThis.outerHeight = Math.max(h, availH);
+}
+globalThis.__obscura_apply_viewport = _applyViewportSize;
 globalThis.__obscura_set_screen_override = function(w, h, emulated) {
   globalThis.__obscura_screen_emulated = !!emulated;
   if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
@@ -21196,8 +21209,7 @@ globalThis.__obscura_init = (function(skipFrames) {
   // browser applies an explicit device metric after page initialization; the
   // standalone runtime has the same 1x default as Obscura's render surface.
   globalThis.devicePixelRatio = 1;
-  globalThis.innerWidth = vw; globalThis.innerHeight = vh;
-  globalThis.outerWidth = sw; globalThis.outerHeight = sh - 40;
+  _applyViewportSize(vw, vh);
 
   var hwValues = globalThis.__obscura_stealth ? [4, 6, 8, 12, 16] : [2, 4, 6, 8, 12, 16];
   globalThis.__obscura_hw = hwValues[Math.floor(_fpRand(400) * hwValues.length)];

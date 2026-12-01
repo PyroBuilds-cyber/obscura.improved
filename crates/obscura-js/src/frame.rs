@@ -282,7 +282,11 @@ impl FrameRealm {
         self.execute_script(
             parent,
             &format!(
-                "globalThis.innerWidth={width};globalThis.innerHeight={height};\
+                "if(typeof globalThis.__obscura_apply_viewport==='function'){{\
+                   globalThis.__obscura_apply_viewport({width},{height});\
+                 }}else{{\
+                   globalThis.innerWidth={width};globalThis.innerHeight={height};\
+                 }}\
                  if(globalThis.visualViewport){{\
                    globalThis.visualViewport.width={width};\
                    globalThis.visualViewport.height={height};\
