@@ -1057,7 +1057,9 @@ pub(crate) async fn dispatch_with_deferred(
 
     let result = match domain {
         "Target" => domains::target::handle(method, &req.params, ctx, &req.session_id).await,
-        "Browser" => domains::browser::handle(method, &req.params, &ctx.default_context.user_agent).await,
+        "Browser" => domains::browser::handle_with_user_agent(
+            method, &req.params, &ctx.default_context.user_agent,
+        ).await,
         "Page" => domains::page::handle(method, &req.params, ctx, &req.session_id).await,
         "DOM" => domains::dom::handle(method, &req.params, ctx, &req.session_id).await,
         "DOMSnapshot" => {

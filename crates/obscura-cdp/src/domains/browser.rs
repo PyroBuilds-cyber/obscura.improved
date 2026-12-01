@@ -1,16 +1,42 @@
 use serde_json::{json, Value};
 
 pub(crate) fn product_from_user_agent(user_agent: &str) -> String {
-    user_agent
+    if let Some(version) = user_agent
         .split("Chrome/")
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .filter(|version| !version.is_empty())
-        .map(|version| format!("Chrome/{version}"))
+    {
+        return format!("Chrome/{version}");
+    }
+    user_agent
+        .split_whitespace()
+        .rev()
+        .find(|token| {
+            token.contains('/')
+                && !token.starts_with("Mozilla/")
+                && !token.starts_with("AppleWebKit/")
+                && !token.starts_with("Gecko/")
+                && !token.starts_with("Safari/")
+        })
+        .map(str::to_string)
         .unwrap_or_else(|| "Chrome/145.0.0.0".to_string())
 }
 
-pub async fn handle(method: &str, _params: &Value, user_agent: &str) -> Result<Value, String> {
+pub async fn handle(method: &str, params: &Value) -> Result<Value, String> {
+    handle_with_user_agent(
+        method,
+        params,
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+    )
+    .await
+}
+
+pub(crate) async fn handle_with_user_agent(
+    method: &str,
+    _params: &Value,
+    user_agent: &str,
+) -> Result<Value, String> {
     match method {
         "getVersion" => Ok(json!({
             "protocolVersion": "1.3",
@@ -48,5 +74,26 @@ pub async fn handle(method: &str, _params: &Value, user_agent: &str) -> Result<V
         // whole context initialization.
         "grantPermissions" | "resetPermissions" => Ok(json!({})),
         _ => Err(format!("Unknown Browser method: {}", method)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::product_from_user_agent;
+
+    #[test]
+    fn product_uses_the_chrome_or_final_browser_token() {
+        assert_eq!(
+            product_from_user_agent(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36"
+            ),
+            "Chrome/143.0.0.0"
+        );
+        assert_eq!(
+            product_from_user_agent(
+                "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+            ),
+            "Firefox/128.0"
+        );
     }
 }
