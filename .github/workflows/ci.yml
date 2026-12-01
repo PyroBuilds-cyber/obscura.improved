@@ -185,6 +185,38 @@ jobs:
       - name: Stage candidate binary for comparison
         run: install -D -m 0755 target/release/obscura "$RUNNER_TEMP/obscura-ci/obscura-pr"
 
+      - name: Install Playwright client for the CDP fanout regression
+        run: npm install --no-save --no-package-lock playwright@1.65.1
+
+      - name: Run cross-connection target fanout regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/obscura-ci/obscura-pr" serve --port 9333 \
+            >"$RUNNER_TEMP/obscura-ci/fanout-server.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          ready=false
+          for _ in $(seq 1 100); do
+            if curl -fsS http://127.0.0.1:9333/json/version >/dev/null 2>&1; then
+              ready=true
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              cat "$RUNNER_TEMP/obscura-ci/fanout-server.log"
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [[ "$ready" != true ]]; then
+            cat "$RUNNER_TEMP/obscura-ci/fanout-server.log"
+            exit 1
+          fi
+          OBSCURA_CDP_URL=http://127.0.0.1:9333 \
+            node scripts/ci/remote_target_fanout.mjs
+          kill "$server_pid" 2>/dev/null || true
+          wait "$server_pid" 2>/dev/null || true
+
       - name: Test render configuration
         run: cargo nextest run --release --features render --no-fail-fast
 
