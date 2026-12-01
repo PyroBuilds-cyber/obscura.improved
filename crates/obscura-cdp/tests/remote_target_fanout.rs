@@ -102,6 +102,62 @@ async fn command(ws: &mut Ws, id: u64, method: &str, params: Value) -> Value {
     reply["result"].clone()
 }
 
+async fn wait_for_target_url(
+    ws: &mut Ws,
+    target_id: &str,
+    needle: &str,
+    within: Duration,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if let Some(index) = ws.events.iter().position(|event| {
+            event["method"] == "Target.targetInfoChanged"
+                && event["params"]["targetInfo"]["targetId"] == target_id
+                && event["params"]["targetInfo"]["url"]
+                    .as_str()
+                    .is_some_and(|url| url.contains(needle))
+        }) {
+            return ws.events.remove(index).unwrap();
+        }
+        let frame = tokio::time::timeout_at(deadline, ws.inner.next())
+            .await
+            .unwrap_or_else(|_| panic!("no targetInfoChanged for {target_id} containing {needle}"))
+            .expect("connection closed")
+            .expect("CDP WebSocket read");
+        if let Message::Text(text) = frame {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value.get("method").is_some() {
+                ws.events.push_back(value);
+            } else if let Some(id) = value["id"].as_u64() {
+                ws.replies.insert(id, value);
+            }
+        }
+    }
+}
+
+async fn command_session(
+    ws: &mut Ws,
+    id: u64,
+    session: &str,
+    method: &str,
+    params: Value,
+) -> Value {
+    send(ws, json!({
+        "id": id,
+        "sessionId": session,
+        "method": method,
+        "params": params,
+    }))
+    .await;
+    let reply = response(ws, id, Duration::from_secs(10)).await;
+    assert!(
+        reply.get("error").is_none(),
+        "{method} failed: {}",
+        reply["error"]
+    );
+    reply["result"].clone()
+}
+
 async fn create_page(ws: &mut Ws, id: u64) -> String {
     let created = command(
         ws,
@@ -172,6 +228,56 @@ async fn wait_for_event(
             }
         }
     }
+}
+
+async fn wait_for_event_count(
+    ws: &mut Ws,
+    method: &str,
+    target_id: Option<&str>,
+    at_least: usize,
+    within: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let count = ws
+            .events
+            .iter()
+            .filter(|event| {
+                event["method"] == method
+                    && target_id.is_none_or(|id| event["params"]["frame"]["id"] == id)
+            })
+            .count();
+        if count >= at_least {
+            return;
+        }
+        let frame = tokio::time::timeout_at(deadline, ws.inner.next())
+            .await
+            .unwrap_or_else(|_| panic!("no {method} count {at_least} within {within:?}"))
+            .expect("connection closed")
+            .expect("CDP WebSocket read");
+        if let Message::Text(text) = frame {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value.get("method").is_some() {
+                ws.events.push_back(value);
+            } else if let Some(id) = value["id"].as_u64() {
+                ws.replies.insert(id, value);
+            }
+        }
+    }
+}
+
+fn count_frames(ws: &Ws, target_id: &str) -> usize {
+    ws.events
+        .iter()
+        .filter(|event| {
+            event["method"] == "Page.frameNavigated"
+                && event["params"]["frame"]["id"] == target_id
+        })
+        .count()
+}
+
+fn count_events(ws: &Ws, method: &str) -> usize {
+    ws.events.iter().filter(|event| event["method"] == method).count()
 }
 
 async fn evaluate(ws: &mut Ws, id: u64, session: &str, expression: &str) -> Value {
@@ -273,7 +379,106 @@ async fn playwright_two_browsers_see_each_others_pages() {
                 "remote navigation must not synthesize a duplicate frame event"
             );
 
-            let targets = command(&mut second, 6, "Target.getTargets", json!({})).await;
+            // History traversal and same-document navigation also emit real
+            // page events from the owner; the observer must not duplicate them.
+            command_session(&mut second, 7, &later_session, "Page.enable", json!({})).await;
+            let frames_before = count_frames(&second, &later_page);
+            command_session(
+                &mut second,
+                8,
+                &later_session,
+                "Page.navigate",
+                json!({ "url": "data:text/html,<title>third</title>third" }),
+            )
+            .await;
+            wait_for_target_url(&mut second, &later_page, "third", Duration::from_secs(10)).await;
+            wait_for_event_count(
+                &mut second,
+                "Page.frameNavigated",
+                Some(&later_page),
+                frames_before + 1,
+                Duration::from_secs(10),
+            )
+            .await;
+            let frames_after_navigate = count_frames(&second, &later_page);
+            assert_eq!(
+                frames_after_navigate - frames_before,
+                1,
+                "remote navigation must deliver exactly one frame event"
+            );
+
+            command_session(
+                &mut second,
+                9,
+                &later_session,
+                "Page.navigateToHistoryEntry",
+                json!({ "entryId": 1 }),
+            )
+            .await;
+            let changed =
+                wait_for_target_url(&mut second, &later_page, "moved", Duration::from_secs(10)).await;
+            assert!(
+                changed["params"]["targetInfo"]["url"]
+                    .as_str()
+                    .is_some_and(|url| url.contains("moved")),
+                "history navigation did not fan out: {changed}"
+            );
+            wait_for_event_count(
+                &mut second,
+                "Page.frameNavigated",
+                Some(&later_page),
+                frames_after_navigate + 1,
+                Duration::from_secs(10),
+            )
+            .await;
+            assert_eq!(
+                count_frames(&second, &later_page) - frames_after_navigate,
+                1,
+                "history navigation must deliver exactly one frame event"
+            );
+
+            let within_before = count_events(&second, "Page.navigatedWithinDocument");
+            command_session(
+                &mut second,
+                10,
+                &later_session,
+                "Runtime.evaluate",
+                json!({ "expression": "history.pushState({}, '', '#pushed')" }),
+            )
+            .await;
+            let changed = wait_for_target_url(
+                &mut second,
+                &later_page,
+                "#pushed",
+                Duration::from_secs(10),
+            )
+            .await;
+            assert!(
+                changed["params"]["targetInfo"]["url"]
+                    .as_str()
+                    .is_some_and(|url| url.contains("#pushed")),
+                "pushState did not fan out: {changed}"
+            );
+            wait_for_event_count(
+                &mut second,
+                "Page.navigatedWithinDocument",
+                None,
+                within_before + 1,
+                Duration::from_secs(10),
+            )
+            .await;
+            assert_eq!(
+                count_events(&second, "Page.navigatedWithinDocument"),
+                within_before + 1,
+                "same-document navigation must report navigatedWithinDocument"
+            );
+            assert_eq!(
+                count_frames(&second, &later_page),
+                frames_after_navigate + 1,
+                "same-document navigation must not report frameNavigated"
+            );
+
+            let targets = command(&mut second, 11, "Target.getTargets", json!({})).await;
             let ids: Vec<&str> = targets["targetInfos"]
                 .as_array()
                 .unwrap()

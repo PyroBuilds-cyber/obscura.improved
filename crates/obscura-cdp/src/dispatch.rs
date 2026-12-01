@@ -447,6 +447,7 @@ impl CdpContext {
 
     pub(crate) fn detach_session(&mut self, session_id: &str) -> Option<String> {
         self.interrupt_routes.lock().unwrap().remove(session_id);
+        self.page_enabled_sessions.remove(session_id);
         let page_id = self.sessions.remove(session_id);
         if let Some(page_id) = &page_id {
             if self.primary_sessions.get(page_id).is_some_and(|primary| primary == session_id) {
@@ -537,6 +538,7 @@ impl CdpContext {
             self.fetch_intercept.remove_session(&Some(session_id.clone()));
             self.runtime_enabled_sessions.remove(session_id);
             self.lifecycle_enabled_sessions.remove(session_id);
+            self.page_enabled_sessions.remove(session_id);
         }
         if let Some(context_ids) = self.page_contexts.remove(id) {
             for context_id in context_ids {

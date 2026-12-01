@@ -54,6 +54,14 @@ await visible.goto('data:text/html,<title>fanout-a2</title><h1>A2</h1>');
 if (!visible.url().includes('fanout-a2')) {
     throw new Error(`remote navigation left the page at ${visible.url()}`);
 }
+await visible.goBack();
+if (!visible.url().includes('fanout-a')) {
+    throw new Error(`remote goBack left the page at ${visible.url()}`);
+}
+await visible.goForward();
+if (!visible.url().includes('fanout-a2')) {
+    throw new Error(`remote goForward left the page at ${visible.url()}`);
+}
 
 const laterPage = await firstContext.newPage();
 await laterPage.goto('data:text/html,<title>fanout-b</title><h1>B</h1>');

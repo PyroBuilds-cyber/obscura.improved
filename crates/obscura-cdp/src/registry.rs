@@ -20,6 +20,12 @@ pub struct TargetInfo {
 /// Lifecycle notification published after a target enters or leaves the
 /// registry. Server connections use it to fan out target events to other
 /// clients without sharing their `CdpContext`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NavigationKind {
+    CrossDocument,
+    SameDocument,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum TargetEvent {
     Created(TargetInfo),
@@ -28,6 +34,8 @@ pub(crate) enum TargetEvent {
         /// Session that already received the real navigation event from the
         /// owner. The observer replays the frame on its other sessions only.
         forwarded_session: Option<String>,
+        /// None when the change did not navigate (for example a title update).
+        navigation: Option<NavigationKind>,
     },
     Destroyed(String),
 }

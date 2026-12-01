@@ -316,6 +316,9 @@ struct RemoteRoutes {
     /// Targets already published to observers, with their last announced url
     /// and title, so a repeated ownership sync only reports real changes.
     known: HashMap<String, crate::registry::TargetInfo>,
+    /// Main-document loader id per published target. A url change that keeps
+    /// the loader is a same-document navigation (pushState/replaceState).
+    known_loaders: HashMap<String, String>,
 }
 
 impl RemoteRoutes {
@@ -2134,7 +2137,10 @@ async fn handle_remote_exec(
             process_cdp_message_with_pending(&rewritten, ctx, &wrap_tx, Some(pending_runtime), None).await;
         }
     }
-    if was_navigation && ctx.page_enabled_sessions.contains(&owner_session) {
+    // With Page enabled, the owner forwards any page event this command emits
+    // (cross-document, history traversal, or pushState) to the caller. Record
+    // the caller so the target-change fanout only reaches other sessions.
+    if ctx.page_enabled_sessions.contains(&owner_session) {
         if let (Some(caller), Some(page)) = (caller_navigation, ctx.get_page(page_id)) {
             let mut routes = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
             routes
@@ -2177,6 +2183,8 @@ fn retire_connection_routes(
         .collect();
     for target_id in &owned_here {
         routes.known.remove(target_id);
+        routes.forwarded_navigation.remove(target_id);
+        routes.known_loaders.remove(target_id);
         let event = crate::registry::TargetEvent::Destroyed(target_id.clone());
         routes.observers.retain(|observer| {
             !observer.tx.same_channel(tx)
@@ -2209,7 +2217,12 @@ fn sync_remote_ownership(
         .filter(|id| !live.contains(*id))
         .cloned()
         .collect();
+    for target_id in &disappeared {
+        routes.forwarded_navigation.remove(target_id);
+        routes.known_loaders.remove(target_id);
+    }
     routes.known.retain(|id, _| live.contains(id));
+    routes.known_loaders.retain(|id, _| live.contains(id));
 
     let infos: Vec<crate::registry::TargetInfo> = ctx
         .pages
@@ -2226,13 +2239,33 @@ fn sync_remote_ownership(
         .filter(|info| !routes.known.contains_key(&info.target_id))
         .cloned()
         .collect();
-    let changed: Vec<crate::registry::TargetInfo> = infos
+    let changed: Vec<(crate::registry::TargetInfo, crate::registry::TargetInfo, Option<crate::registry::NavigationKind>)> = infos
         .iter()
-        .filter(|info| routes.known.get(&info.target_id).is_some_and(|known| known != *info))
-        .cloned()
+        .filter_map(|info| {
+            let previous = routes.known.get(&info.target_id)?;
+            if previous == info {
+                return None;
+            }
+            let navigation = if previous.url != info.url {
+                let loader = ctx.current_loader_ids.get(&info.target_id);
+                let previous_loader = routes.known_loaders.get(&info.target_id);
+                Some(match (loader, previous_loader) {
+                    (Some(loader), Some(previous)) if loader == previous => {
+                        crate::registry::NavigationKind::SameDocument
+                    }
+                    _ => crate::registry::NavigationKind::CrossDocument,
+                })
+            } else {
+                None
+            };
+            Some((previous.clone(), info.clone(), navigation))
+        })
         .collect();
     for info in &infos {
         routes.known.insert(info.target_id.clone(), info.clone());
+        if let Some(loader) = ctx.current_loader_ids.get(&info.target_id) {
+            routes.known_loaders.insert(info.target_id.clone(), loader.clone());
+        }
         routes.owners.insert(info.target_id.clone(), RemoteOwner {
             tx: my_msg_tx.clone(),
             thread_id,
@@ -2253,7 +2286,7 @@ fn sync_remote_ownership(
                 && observer.tx.send(ServerMessage::RemoteTargetEvent(event.clone())).is_ok()
         });
     }
-    for info in changed {
+    for (_, info, navigation) in changed {
         // Consume the marker even when the URL differs: a stale entry must
         // never suppress a later real navigation back to the same URL.
         let forwarded_session = routes
@@ -2264,12 +2297,16 @@ fn sync_remote_ownership(
         let event = crate::registry::TargetEvent::Changed {
             info,
             forwarded_session,
+            navigation,
         };
         routes.observers.retain(|observer| {
             !observer.tx.same_channel(my_msg_tx)
                 && observer.tx.send(ServerMessage::RemoteTargetEvent(event.clone())).is_ok()
         });
     }
+    // A marker is recorded immediately before this sync. If the target did not
+    // change, there will be no future Changed event to consume it.
+    routes.forwarded_navigation.clear();
 }
 
 /// Record browser-level auto-attach for target-event fanout. The command's own
@@ -2315,37 +2352,54 @@ fn handle_remote_target_event(
         crate::registry::TargetEvent::Changed {
             info,
             forwarded_session,
+            navigation,
         } => {
             if ctx.get_page(&info.target_id).is_some()
                 || !ctx.sessions.values().any(|page| page == &info.target_id)
             {
                 return;
             }
-            // Playwright's page.url() follows its main frame, not targetInfo.
-            // Replay frameNavigated on the sessions that did not already
-            // receive the owner's real event; a duplicate would make
-            // Playwright report that a navigation interrupted itself.
-            let loader_id = format!("loader-{}", info.target_id);
-            let frame = crate::domains::page::frame_value(
-                &info.target_id,
-                None,
-                &loader_id,
-                &info.url,
-                "text/html",
-            );
-            let sessions: Vec<String> = ctx
-                .sessions
-                .iter()
-                .filter(|(_, page)| page.as_str() == info.target_id)
-                .map(|(session, _)| session.clone())
-                .filter(|session| Some(session) != forwarded_session.as_ref())
-                .collect();
-            for session in sessions {
-                ctx.pending_events.push(crate::types::CdpEvent::with_session(
-                    "Page.frameNavigated",
-                    json!({ "frame": frame.clone(), "type": "Navigation" }),
-                    session,
-                ));
+            if let Some(navigation) = navigation {
+                // Playwright's page.url() follows its main frame, not
+                // targetInfo. Replay the matching page event on the sessions
+                // that did not already receive the owner's real event; a
+                // duplicate would make Playwright report that a navigation
+                // interrupted itself.
+                let sessions: Vec<String> = ctx
+                    .sessions
+                    .iter()
+                    .filter(|(_, page)| page.as_str() == info.target_id)
+                    .map(|(session, _)| session.clone())
+                    .filter(|session| Some(session) != forwarded_session.as_ref())
+                    .collect();
+                match navigation {
+                    crate::registry::NavigationKind::CrossDocument => {
+                        let loader_id = format!("loader-{}", info.target_id);
+                        let frame = crate::domains::page::frame_value(
+                            &info.target_id,
+                            None,
+                            &loader_id,
+                            &info.url,
+                            "text/html",
+                        );
+                        for session in sessions {
+                            ctx.pending_events.push(crate::types::CdpEvent::with_session(
+                                "Page.frameNavigated",
+                                json!({ "frame": frame.clone(), "type": "Navigation" }),
+                                session,
+                            ));
+                        }
+                    }
+                    crate::registry::NavigationKind::SameDocument => {
+                        for session in sessions {
+                            ctx.pending_events.push(crate::types::CdpEvent::with_session(
+                                "Page.navigatedWithinDocument",
+                                json!({ "frameId": info.target_id, "url": info.url }),
+                                session,
+                            ));
+                        }
+                    }
+                }
             }
             ctx.pending_events.push(crate::types::CdpEvent::new(
                 "Target.targetInfoChanged",
