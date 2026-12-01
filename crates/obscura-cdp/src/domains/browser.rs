@@ -1,12 +1,22 @@
 use serde_json::{json, Value};
 
-pub async fn handle(method: &str, _params: &Value) -> Result<Value, String> {
+pub(crate) fn product_from_user_agent(user_agent: &str) -> String {
+    user_agent
+        .split("Chrome/")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .filter(|version| !version.is_empty())
+        .map(|version| format!("Chrome/{version}"))
+        .unwrap_or_else(|| "Chrome/145.0.0.0".to_string())
+}
+
+pub async fn handle(method: &str, _params: &Value, user_agent: &str) -> Result<Value, String> {
     match method {
         "getVersion" => Ok(json!({
             "protocolVersion": "1.3",
-            "product": "Chrome/145.0.0.0",
+            "product": product_from_user_agent(user_agent),
             "revision": "@0000000000000000000000000000000000000000",
-            "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+            "userAgent": user_agent,
             "jsVersion": "14.5.0.0",
         })),
         "close" => {

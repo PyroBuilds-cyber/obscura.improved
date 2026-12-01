@@ -537,10 +537,26 @@ pub async fn start_with_serve_options_limit_and_ready_file(
     // is drained without blocking at least once per 1 ms poll round, far
     // above any real connect rate, so the kernel backlog cannot overflow
     // under a connection burst.
+    // This context is a configuration and persistence template. Each WebSocket
+    // gets an isolated copy with its own cookie jar and HTTP client (#449),
+    // while the thread-per-connection layout from #430 still confines that
+    // connection's V8 isolates to one OS thread.
+    let mut bctx = obscura_browser::BrowserContext::with_storage_and_network(
+        "default".to_string(),
+        proxy,
+        stealth,
+        user_agent,
+        storage_dir,
+        allow_private_network,
+    );
+    bctx.set_allow_file_access(allow_file_access);
+    let shared_ctx = Arc::new(bctx);
+
     let accept_flag = shutdown_flag.clone();
     let accept_auth_token = auth_token.clone();
     let accept_allowed_origins = allowed_origins_env();
     let http_registry = target_registry.clone();
+    let http_user_agent = shared_ctx.user_agent.clone();
     std::thread::Builder::new()
         .name("obscura-cdp-accept".into())
         .spawn(move || {
@@ -610,6 +626,7 @@ pub async fn start_with_serve_options_limit_and_ready_file(
                                 &ws_tx,
                                 &head,
                                 &http_registry,
+                                &http_user_agent,
                             ) {
                                 if !format!("{}", e).contains("close") {
                                     error!("Accept dispatch error: {}", e);
@@ -624,20 +641,6 @@ pub async fn start_with_serve_options_limit_and_ready_file(
             }
         })?;
 
-    // This context is a configuration and persistence template. Each WebSocket
-    // gets an isolated copy with its own cookie jar and HTTP client (#449),
-    // while the thread-per-connection layout from #430 still confines that
-    // connection's V8 isolates to one OS thread.
-    let mut bctx = obscura_browser::BrowserContext::with_storage_and_network(
-        "default".to_string(),
-        proxy,
-        stealth,
-        user_agent,
-        storage_dir,
-        allow_private_network,
-    );
-    bctx.set_allow_file_access(allow_file_access);
-    let shared_ctx = Arc::new(bctx);
     // Persistence is deliberately separate from the connection template.
     // Cookie and localStorage deltas are merged here, but new connections clone the
     // immutable startup snapshot and can never inherit another live client's
@@ -979,6 +982,7 @@ fn run_connection(
             let socket_routes = interrupt_routes.clone();
             let socket_owners = remote_owners.clone();
             let connection_thread = std::thread::current().id();
+            let connection_user_agent = default_context.user_agent.clone();
             let io_thread = match std::thread::Builder::new()
                 .name("obscura-cdp-io".into())
                 .spawn(move || {
@@ -1003,7 +1007,7 @@ fn run_connection(
                             }
                         };
                         tokio::select! {
-                            result = handle_connection_ws(stream, msg_tx, socket_routes, socket_owners, connection_thread) => {
+                            result = handle_connection_ws(stream, msg_tx, socket_routes, socket_owners, connection_thread, connection_user_agent) => {
                                 if let Err(error) = result {
                                     error!("WebSocket connection error: {error}");
                                 }
@@ -1238,6 +1242,7 @@ fn accept_dispatch(
     ws_tx: &mpsc::Sender<(std::net::TcpStream, Option<String>)>,
     head: &str,
     target_registry: &TargetRegistry,
+    user_agent: &str,
 ) -> anyhow::Result<()> {
     if let Some(refusal) = control_refusal(head, bind_ip, port, forwarded, auth_token, allowed_origins) {
         refuse_control_connection(stream, refusal);
@@ -1258,7 +1263,7 @@ fn accept_dispatch(
         // The request head is already sitting in the kernel receive buffer;
         // switch back to blocking mode for the synchronous /json serve.
         let _ = stream.set_nonblocking(false);
-        return handle_http_json_blocking(stream, port, ep, head, target_registry);
+        return handle_http_json_blocking(stream, port, ep, head, target_registry, user_agent);
     }
     // Chrome's page-level endpoint names one target. Bind the connection to
     // that id so commands without a sessionId reach it (the /json/list URLs
@@ -1296,6 +1301,7 @@ fn handle_http_json_blocking(
     endpoint: &str,
     request_head: &str,
     target_registry: &TargetRegistry,
+    user_agent: &str,
 ) -> anyhow::Result<()> {
     use std::io::{Read, Write};
 
@@ -1305,9 +1311,9 @@ fn handle_http_json_blocking(
 
     let body = match endpoint {
         "version" => serde_json::to_string_pretty(&json!({
-            "Browser": "Chrome/145.0.0.0",
+            "Browser": crate::domains::browser::product_from_user_agent(user_agent),
             "Protocol-Version": "1.3",
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+            "User-Agent": user_agent,
             "V8-Version": "14.5.0.0",
             "WebKit-Version": "537.36",
             "webSocketDebuggerUrl": format!("ws://{}/devtools/browser", authority),
@@ -1698,7 +1704,13 @@ async fn cdp_processor_with_router(
                             process_capture_with_interception(&cdp_msg.text, &session, &mut ctx, &cdp_msg.reply_tx, &mut rx,
                                 &mut intercept_rx, &mut intercepted_paused, &mut deferred, &mut pending_runtime).await;
                         } else {
-                            process_cdp_message_with_pending(&cdp_msg.text, &mut ctx, &cdp_msg.reply_tx, Some(&mut pending_runtime)).await;
+                            process_cdp_message_with_pending(
+                                &cdp_msg.text,
+                                &mut ctx,
+                                &cdp_msg.reply_tx,
+                                Some(&mut pending_runtime),
+                                Some((&remote_owners, &my_msg_tx, connection_thread)),
+                            ).await;
                         }
                     }
                 }
@@ -2043,7 +2055,7 @@ async fn handle_remote_exec(
         let fetch_was_resolved = rewritten.contains("Fetch.")
             && handle_fetch_resolution(&rewritten, &wrap_tx, intercepted_paused);
         if !fetch_was_resolved {
-            process_cdp_message_with_pending(&rewritten, ctx, &wrap_tx, Some(pending_runtime)).await;
+            process_cdp_message_with_pending(&rewritten, ctx, &wrap_tx, Some(pending_runtime), None).await;
         }
     }
 }
@@ -3051,7 +3063,7 @@ async fn process_capture_with_interception(
     {
         // Dispatch owns every Page until completion; only immutable routing
         // snapshots and oneshots are accessed while it is parked on a resource.
-        let command = process_cdp_message_with_pending(text, ctx, reply_tx, Some(pending_runtime));
+        let command = process_cdp_message_with_pending(text, ctx, reply_tx, Some(pending_runtime), None);
         tokio::pin!(command);
         loop {
             let has_intercept_rx = intercept_rx.is_some();
@@ -3112,7 +3124,7 @@ async fn process_cdp_message(
     ctx: &mut CdpContext,
     reply_tx: &mpsc::UnboundedSender<String>,
 ) {
-    process_cdp_message_with_pending(text, ctx, reply_tx, None).await;
+    process_cdp_message_with_pending(text, ctx, reply_tx, None, None).await;
 }
 
 async fn process_cdp_message_with_pending(
@@ -3120,6 +3132,7 @@ async fn process_cdp_message_with_pending(
     ctx: &mut CdpContext,
     reply_tx: &mpsc::UnboundedSender<String>,
     pending_runtime: Option<&mut Vec<PendingRuntimeReply>>,
+    owner_sync: Option<(&RemoteOwners, &mpsc::UnboundedSender<ServerMessage>, std::thread::ThreadId)>,
 ) {
     let req: CdpRequest = match serde_json::from_str(text) {
         Ok(r) => r,
@@ -3143,6 +3156,13 @@ async fn process_cdp_message_with_pending(
         dispatch::dispatch(&req, ctx).await
     };
     service_live_page_render_resources(ctx);
+
+    // Publish a page created by this command before its response/events can
+    // reach another connection. Otherwise Target.createTarget's id is visible
+    // in the registry while RemoteOwners still has no route to this thread.
+    if let Some((owners, tx, thread_id)) = owner_sync {
+        sync_remote_ownership(ctx, owners, tx, thread_id);
+    }
 
     // Chromium CDP semantics: events emitted as a side-effect of a command
     // (e.g. Target.targetCreated + Target.attachedToTarget from
@@ -3213,6 +3233,7 @@ fn fast_path_response(
     routes: &crate::dispatch::InterruptRoutes,
     remote_owners: &RemoteOwners,
     owner: std::thread::ThreadId,
+    user_agent: &str,
 ) -> Option<(String, bool)> {
     let req: CdpRequest = serde_json::from_str(text).ok()?;
 
@@ -3256,9 +3277,9 @@ fn fast_path_response(
         "Browser.getVersion" => {
             Some(json!({
                 "protocolVersion": "1.3",
-                "product": "Chrome/145.0.0.0",
+                "product": crate::domains::browser::product_from_user_agent(user_agent),
                 "revision": "@0000000000000000000000000000000000000000",
-                "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+                "userAgent": user_agent,
                 "jsVersion": "14.5.0.0",
             }))
         }
@@ -3282,6 +3303,7 @@ async fn handle_connection_ws(
     interrupt_routes: crate::dispatch::InterruptRoutes,
     remote_owners: RemoteOwners,
     connection_thread: std::thread::ThreadId,
+    user_agent: String,
 ) -> anyhow::Result<()> {
     // tokio_tungstenite wraps the stream in a 128 KiB write BufWriter by
     // default. CDP traffic is many small (~100-byte) frames, and that buffer
@@ -3332,7 +3354,7 @@ async fn handle_connection_ws(
 
         match msg {
             Message::Text(text) => {
-                if let Some((resp, close)) = fast_path_response(&text, &interrupt_routes, &remote_owners, connection_thread) {
+                if let Some((resp, close)) = fast_path_response(&text, &interrupt_routes, &remote_owners, connection_thread, &user_agent) {
                     let _ = reply_tx.send(resp);
                     if close {
                         let _ = reply_tx.send(String::new());
@@ -4168,7 +4190,7 @@ mod tests {
                 "params": {"enabled": enabled},
                 "sessionId": "page-session",
             });
-            assert!(super::fast_path_response(&request.to_string(), &Default::default(), &test_remote_owners(), std::thread::current().id()).is_none(),
+            assert!(super::fast_path_response(&request.to_string(), &Default::default(), &test_remote_owners(), std::thread::current().id(), "test").is_none(),
                 "lifecycle subscriptions must not be acknowledged without updating state");
         }
     }
@@ -4213,7 +4235,7 @@ mod tests {
             let head = format!("GET {target} HTTP/1.1\r\nHost: {address}\r\n{extra}\r\n");
             client.write_all(head.as_bytes()).unwrap();
             let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-            super::accept_dispatch(server, address.ip(), address.port(), None, None, None, &tx, &head, &crate::registry::TargetRegistry::default()).unwrap();
+            super::accept_dispatch(server, address.ip(), address.port(), None, None, None, &tx, &head, &crate::registry::TargetRegistry::default(), "test").unwrap();
             if let Some(key) = endpoint {
                 assert!(rx.try_recv().is_err(), "HTTP endpoint must not be forwarded: {target}");
                 let mut response = String::new();
@@ -4224,6 +4246,38 @@ mod tests {
                 assert!(rx.try_recv().is_ok(), "WebSocket request must not match a header or partial endpoint: {target}");
             }
         }
+    }
+
+    #[test]
+    fn control_version_uses_the_resolved_user_agent() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = std::net::TcpStream::connect(address).unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let head = format!("GET /json/version HTTP/1.1\r\nHost: {address}\r\n\r\n");
+        client.write_all(head.as_bytes()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+        super::accept_dispatch(server, address.ip(), address.port(), None, None, None, &tx, &head, &crate::registry::TargetRegistry::default(), ua).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.contains(&format!("\"User-Agent\": \"{ua}\"")), "{response}");
+        assert!(response.contains("\"Browser\": \"Chrome/143.0.0.0\""), "{response}");
+    }
+
+    #[test]
+    fn browser_get_version_uses_the_resolved_user_agent() {
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+        let request = json!({"id": 1, "method": "Browser.getVersion"});
+        let (response, _) = super::fast_path_response(
+            &request.to_string(), &Default::default(), &test_remote_owners(),
+            std::thread::current().id(), ua,
+        ).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["result"]["userAgent"], ua);
+        assert_eq!(value["result"]["product"], "Chrome/143.0.0.0");
     }
 
     #[test]
