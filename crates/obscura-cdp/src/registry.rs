@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 ///
 /// The live `Page` objects stay owned by their creating connection's
 /// `CdpContext`: thread-per-connection confines each page's V8 isolate to one
-/// OS thread. This registry is a lightweight, process-wide mirror so
+/// OS thread. This registry is a lightweight, server-wide mirror so
 /// `Target.getTargets` on any connection and `/json/list` see every live page
 /// with its current url and title.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -30,7 +30,7 @@ struct RegistryState {
     next_page_id: u64,
 }
 
-/// Process-wide page target registry, cloned cheaply through one `Arc`.
+/// Server-wide page target registry, cloned cheaply through one `Arc`.
 #[derive(Clone, Default)]
 pub struct TargetRegistry {
     inner: Arc<Mutex<RegistryState>>,

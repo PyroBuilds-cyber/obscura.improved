@@ -207,7 +207,7 @@ impl CdpContext {
         Self::new_with_shared_context_and_registry(default_context, TargetRegistry::default())
     }
 
-    /// As `new_with_shared_context`, joined to a process-wide target registry
+    /// As `new_with_shared_context`, joined to a server-wide target registry
     /// shared with every other connection and the HTTP control plane.
     pub fn new_with_shared_context_and_registry(
         default_context: Arc<BrowserContext>,

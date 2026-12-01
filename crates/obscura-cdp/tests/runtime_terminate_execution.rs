@@ -298,6 +298,32 @@ async fn terminate_execution_routes_sessions_and_accepts_escaped_json() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn terminate_execution_reaches_a_page_owned_by_another_connection() {
+    tokio::task::LocalSet::new().run_until(async {
+        let port = start_server().await;
+        let (mut owner, owner_session, owner_target) = open_page(port).await;
+        let (mut observer, _, _) = open_page(port).await;
+
+        send(&mut observer, json!({"id": 1, "method": "Target.attachToTarget",
+            "params": {"targetId": owner_target, "flatten": true}})).await;
+        let remote_session = response(&mut observer, 1, Duration::from_secs(5)).await
+            ["result"]["sessionId"].as_str().unwrap().to_string();
+
+        send(&mut owner, json!({"id": 10, "sessionId": owner_session,
+            "method": "Runtime.evaluate", "params": {"expression": "while(true){}"}})).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        send(&mut observer, json!({"id": 20, "sessionId": remote_session,
+            "method": "Runtime.terminateExecution"})).await;
+        assert_eq!(response(&mut observer, 20, Duration::from_secs(2)).await["result"], json!({}));
+
+        let evaluated = response(&mut owner, 10, Duration::from_secs(3)).await;
+        assert!(evaluated.get("error").is_some()
+            || evaluated["result"].get("exceptionDetails").is_some(),
+            "remote terminate must interrupt the owning page: {evaluated}");
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn response_helper_preserves_replies_that_arrive_before_the_interrupt_ack() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

@@ -287,9 +287,14 @@ enum ServerMessage {
     },
 }
 
-/// Page target id -> the owning connection's processor channel.
-type RemoteOwners =
-    Arc<std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<ServerMessage>>>>;
+#[derive(Clone)]
+struct RemoteOwner {
+    tx: mpsc::UnboundedSender<ServerMessage>,
+    thread_id: std::thread::ThreadId,
+}
+
+/// Page target id -> the owning connection's processor channel and thread.
+type RemoteOwners = Arc<std::sync::Mutex<HashMap<String, RemoteOwner>>>;
 
 pub async fn start(port: u16) -> anyhow::Result<()> {
     start_with_options(port, None, false).await
@@ -501,7 +506,7 @@ pub async fn start_with_serve_options_limit_and_ready_file(
     let (ws_tx, mut ws_rx) =
         mpsc::channel::<(std::net::TcpStream, Option<String>)>(MAX_PENDING_WS_HANDOFFS);
 
-    // Process-wide target view and remote-session router. Every connection
+    // Server-wide target view and remote-session router. Every connection
     // shares these so Target.getTargets on any WebSocket and /json/list see
     // the same live pages, and a page id minted anywhere is unique.
     let target_registry = TargetRegistry::default();
@@ -972,6 +977,7 @@ fn run_connection(
             let (io_done_tx, io_done_rx) = tokio::sync::oneshot::channel::<()>();
             let interrupt_routes = crate::dispatch::InterruptRoutes::default();
             let socket_routes = interrupt_routes.clone();
+            let socket_owners = remote_owners.clone();
             let connection_thread = std::thread::current().id();
             let io_thread = match std::thread::Builder::new()
                 .name("obscura-cdp-io".into())
@@ -997,7 +1003,7 @@ fn run_connection(
                             }
                         };
                         tokio::select! {
-                            result = handle_connection_ws(stream, msg_tx, socket_routes, connection_thread) => {
+                            result = handle_connection_ws(stream, msg_tx, socket_routes, socket_owners, connection_thread) => {
                                 if let Err(error) = result {
                                     error!("WebSocket connection error: {error}");
                                 }
@@ -1416,6 +1422,7 @@ async fn cdp_processor_with_router(
 ) {
     let mut ctx = CdpContext::new_with_shared_context_and_registry(default_context, target_registry);
     ctx.interrupt_routes = interrupt_routes;
+    let connection_thread = std::thread::current().id();
     if let Some(page_id) = page_target.clone() {
         let live_elsewhere = ctx.get_page(&page_id).is_none()
             && ctx.registry.all().iter().any(|target| target.target_id == page_id);
@@ -1639,7 +1646,7 @@ async fn cdp_processor_with_router(
                     // Publish the new page before replying, so a
                     // `/devtools/page/{id}` socket opened from the reply can
                     // route to this connection immediately.
-                    sync_remote_ownership(&ctx, &remote_owners, &my_msg_tx);
+                    sync_remote_ownership(&ctx, &remote_owners, &my_msg_tx, connection_thread);
                 }
                 let _ = reply_tx.send(
                     json!({"__init": true, "pageId": page_id, "sessionId": session_id})
@@ -1733,7 +1740,7 @@ async fn cdp_processor_with_router(
         idle_pages.clear();
         runtime_pump_armed = ctx.pages.iter().any(|page| page.has_js());
         runtime_pump_error_streak = 0;
-        sync_remote_ownership(&ctx, &remote_owners, &my_msg_tx);
+        sync_remote_ownership(&ctx, &remote_owners, &my_msg_tx, connection_thread);
 
     }
 
@@ -1742,7 +1749,7 @@ async fn cdp_processor_with_router(
     remote_owners
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .retain(|_, tx| !tx.same_channel(&my_msg_tx));
+        .retain(|_, owner| !owner.tx.same_channel(&my_msg_tx));
 
     // A serve worker outlives its sessions, but its single V8 isolate keeps
     // the finished session's incremental-GC garbage. Collect here, when no
@@ -1888,7 +1895,7 @@ fn forward_remote_cdp(
             page_id: target_id.to_string(),
             reply_tx: cdp_msg.reply_tx.clone(),
         };
-        if owner.send(forwarded).is_err() {
+        if owner.tx.send(forwarded).is_err() {
             let response = crate::types::CdpResponse::error(
                 req.id,
                 -32000,
@@ -1930,7 +1937,7 @@ fn forward_remote_cdp(
             page_id,
             reply_tx: cdp_msg.reply_tx.clone(),
         };
-        if owner.send(forwarded).is_err() {
+        if owner.tx.send(forwarded).is_err() {
             let response = crate::types::CdpResponse::error(
                 req.id,
                 -32000,
@@ -1970,7 +1977,7 @@ fn forward_remote_cdp(
         page_id: page_id.clone(),
         reply_tx: cdp_msg.reply_tx.clone(),
     };
-    if owner.send(forwarded).is_err() {
+    if owner.tx.send(forwarded).is_err() {
         let response = crate::types::CdpResponse::error(
             req.id,
             -32000,
@@ -2058,22 +2065,26 @@ fn rewrite_session_id(message: &str, from: &str, to: Option<&str>) -> Option<Str
     serde_json::to_string(&value).ok()
 }
 
-/// Keep the process-wide owner map current after every processed message.
+/// Keep the server-wide owner map current after every processed message.
 fn sync_remote_ownership(
     ctx: &CdpContext,
     remote_owners: &RemoteOwners,
     my_msg_tx: &mpsc::UnboundedSender<ServerMessage>,
+    thread_id: std::thread::ThreadId,
 ) {
     let mut owners = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
-    owners.retain(|id, tx| {
+    owners.retain(|id, owner| {
         if ctx.pages.iter().any(|page| &page.id == id) {
             true
         } else {
-            !tx.same_channel(my_msg_tx)
+            !owner.tx.same_channel(my_msg_tx)
         }
     });
     for page in &ctx.pages {
-        owners.insert(page.id.clone(), my_msg_tx.clone());
+        owners.insert(page.id.clone(), RemoteOwner {
+            tx: my_msg_tx.clone(),
+            thread_id,
+        });
     }
 }
 
@@ -3200,6 +3211,7 @@ fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
 fn fast_path_response(
     text: &str,
     routes: &crate::dispatch::InterruptRoutes,
+    remote_owners: &RemoteOwners,
     owner: std::thread::ThreadId,
 ) -> Option<(String, bool)> {
     let req: CdpRequest = serde_json::from_str(text).ok()?;
@@ -3209,7 +3221,16 @@ fn fast_path_response(
         let page = req.session_id.as_ref().and_then(|session| routes.get(session));
         let response = match page {
             Some(page) if page != "browser" => {
-                obscura_js::cdp_watchdog::interrupt(owner, page);
+                // The page's isolate lives on its owning connection's thread.
+                // A remote session interrupt must target that thread, not the
+                // observer's; otherwise the watchdog scope never matches.
+                let owner_thread = remote_owners
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(page)
+                    .map(|owner| owner.thread_id)
+                    .unwrap_or(owner);
+                obscura_js::cdp_watchdog::interrupt(owner_thread, page);
                 crate::types::CdpResponse::success(req.id, json!({}), req.session_id)
             }
             None if req.session_id.is_some() => crate::types::CdpResponse::error(
@@ -3259,6 +3280,7 @@ async fn handle_connection_ws(
     stream: TcpStream,
     msg_tx: mpsc::UnboundedSender<ServerMessage>,
     interrupt_routes: crate::dispatch::InterruptRoutes,
+    remote_owners: RemoteOwners,
     connection_thread: std::thread::ThreadId,
 ) -> anyhow::Result<()> {
     // tokio_tungstenite wraps the stream in a 128 KiB write BufWriter by
@@ -3310,7 +3332,7 @@ async fn handle_connection_ws(
 
         match msg {
             Message::Text(text) => {
-                if let Some((resp, close)) = fast_path_response(&text, &interrupt_routes, connection_thread) {
+                if let Some((resp, close)) = fast_path_response(&text, &interrupt_routes, &remote_owners, connection_thread) {
                     let _ = reply_tx.send(resp);
                     if close {
                         let _ = reply_tx.send(String::new());
@@ -3327,8 +3349,14 @@ async fn handle_connection_ws(
                             .and_then(|session| interrupt_routes.lock().unwrap().get(session).cloned())
                             .filter(|page| page != "browser")
                         {
+                            let owner_thread = remote_owners
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(&page)
+                                .map(|owner| owner.thread_id)
+                                .unwrap_or(connection_thread);
                             obscura_js::cdp_watchdog::preempt_after(
-                                connection_thread,
+                                owner_thread,
                                 &page,
                                 std::time::Duration::from_millis(500),
                             );
@@ -4140,7 +4168,7 @@ mod tests {
                 "params": {"enabled": enabled},
                 "sessionId": "page-session",
             });
-            assert!(super::fast_path_response(&request.to_string(), &Default::default(), std::thread::current().id()).is_none(),
+            assert!(super::fast_path_response(&request.to_string(), &Default::default(), &test_remote_owners(), std::thread::current().id()).is_none(),
                 "lifecycle subscriptions must not be acknowledged without updating state");
         }
     }
