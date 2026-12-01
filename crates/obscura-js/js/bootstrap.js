@@ -1304,7 +1304,7 @@ globalThis.cancelAnimationFrame = function cancelAnimationFrame(id) {
   _rafPending.delete(id);
   if (_rafCurrentBatch) _rafCurrentBatch.delete(id);
 };
-globalThis.queueMicrotask = globalThis.queueMicrotask || ((fn) => Promise.resolve().then(fn));
+globalThis.queueMicrotask = globalThis.queueMicrotask || function queueMicrotask(fn) { return Promise.resolve().then(fn); };
 
 // Browser posted tasks need an event-loop boundary but no clock delay. Tokio's
 // timer wheel imposes roughly a one-millisecond floor even for delay zero,
@@ -1676,7 +1676,9 @@ function _messagePortScheduleDelivery(port) {
       ports: entry.ports || [],
     });
     _eventTargetDispatch(port, event);
-    _messagePortScheduleDelivery(port);
+    // The handler may have transferred its own port. The delivered message is
+    // done; a detached wrapper must not be rescheduled.
+    if (current.wrapper === port) _messagePortScheduleDelivery(port);
   }, _schedulerPriorityRank["user-visible"] * 2, deliveryGeneration, () => {
     const current = _messagePortStateOf(port);
     if (!current || current.deliveryToken !== deliveryToken) return;
@@ -10860,7 +10862,7 @@ globalThis.__obscura_recompute_media_queries = () => {
 // getComputedStyle() repeatedly on the same few roots; rebuilding and parsing
 // several hundred properties for every wrapper dominated real-page startup.
 const _computedStyleSnapshotCache = new WeakMap();
-globalThis.getComputedStyle = (el, pseudo = '') => {
+globalThis.getComputedStyle = function getComputedStyle(el, pseudo = '') {
   if (!el) el = document.body || {};
   // Resolve foreign elements in their document's realm, including its live
   // mutation epoch. Node ids and style caches are document-local.

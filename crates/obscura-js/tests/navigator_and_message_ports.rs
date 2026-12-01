@@ -19,7 +19,8 @@ fn navigator_has_no_own_properties_and_builtins_are_named() {
             'MessageEvent', 'ClipboardEvent', 'SubmitEvent', 'ProgressEvent',
             'ServiceWorkerContainer', 'addEventListener', 'removeEventListener',
             'dispatchEvent', 'scrollTo', 'postMessage', 'createImageBitmap',
-            'setTimeout', 'clearTimeout', 'setInterval', 'requestAnimationFrame', 'fetch'];
+            'setTimeout', 'clearTimeout', 'setInterval', 'requestAnimationFrame', 'fetch',
+            'getComputedStyle', 'queueMicrotask'];
         const spoofProto = Object.getPrototypeOf(nav);
         return {
             own: Object.getOwnPropertyNames(nav),
@@ -49,7 +50,8 @@ fn navigator_has_no_own_properties_and_builtins_are_named() {
                 "MessageEvent", "ClipboardEvent", "SubmitEvent", "ProgressEvent",
                 "ServiceWorkerContainer", "addEventListener", "removeEventListener",
                 "dispatchEvent", "scrollTo", "postMessage", "createImageBitmap",
-                "setTimeout", "clearTimeout", "setInterval", "requestAnimationFrame", "fetch"],
+                "setTimeout", "clearTimeout", "setInterval", "requestAnimationFrame", "fetch",
+                "getComputedStyle", "queueMicrotask"],
             "beacon": "function",
             "stable": true,
             "ua": true,
@@ -139,6 +141,31 @@ async fn queued_port_messages_move_with_the_transferred_port() {
     assert_eq!(
         rt.evaluate("queued").unwrap(),
         json!([["port", "before-transfer"], ["window", "transfer", 1]])
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_port_can_be_transferred_from_inside_its_own_message_handler() {
+    let mut rt = runtime();
+    rt.evaluate(
+        r#"(() => {
+        globalThis.events = [];
+        const channel = new MessageChannel();
+        channel.port1.onmessage = event => {
+            events.push(['delivered', event.data]);
+            window.postMessage('take-port', '*', [channel.port1]);
+        };
+        window.addEventListener('message',
+            event => events.push(['taken', event.data, event.ports.length]));
+        channel.port2.postMessage('first');
+        return true;
+    })()"#,
+    )
+    .unwrap();
+    rt.run_event_loop().await.unwrap();
+    assert_eq!(
+        rt.evaluate("events").unwrap(),
+        json!([["delivered", "first"], ["taken", "take-port", 1]])
     );
 }
 
