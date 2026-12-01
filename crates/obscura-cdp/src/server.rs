@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{error, info, warn};
 
 use crate::dispatch::{self, CdpContext};
+use crate::registry::TargetRegistry;
 
 // PR #36 comment 4341743194: the deferral queue in `process_with_interception`
 // must be bounded so a stalled navigation cannot OOM the process. When the cap
@@ -276,7 +277,19 @@ enum ServerMessage {
     NewConnection {
         reply_tx: mpsc::UnboundedSender<String>,
     },
+    /// A session command for a page owned by another connection. The owning
+    /// connection executes it on its own thread and streams the response back
+    /// through `reply_tx`.
+    RemoteExec {
+        text: String,
+        page_id: String,
+        reply_tx: mpsc::UnboundedSender<String>,
+    },
 }
+
+/// Page target id -> the owning connection's processor channel.
+type RemoteOwners =
+    Arc<std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<ServerMessage>>>>;
 
 pub async fn start(port: u16) -> anyhow::Result<()> {
     start_with_options(port, None, false).await
@@ -488,6 +501,12 @@ pub async fn start_with_serve_options_limit_and_ready_file(
     let (ws_tx, mut ws_rx) =
         mpsc::channel::<(std::net::TcpStream, Option<String>)>(MAX_PENDING_WS_HANDOFFS);
 
+    // Process-wide target view and remote-session router. Every connection
+    // shares these so Target.getTargets on any WebSocket and /json/list see
+    // the same live pages, and a page id minted anywhere is unique.
+    let target_registry = TargetRegistry::default();
+    let remote_owners: RemoteOwners = Arc::new(std::sync::Mutex::new(HashMap::new()));
+
     // Ctrl-C / graceful shutdown coordination.
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let shutdown_notify = Arc::new(Notify::new());
@@ -516,6 +535,7 @@ pub async fn start_with_serve_options_limit_and_ready_file(
     let accept_flag = shutdown_flag.clone();
     let accept_auth_token = auth_token.clone();
     let accept_allowed_origins = allowed_origins_env();
+    let http_registry = target_registry.clone();
     std::thread::Builder::new()
         .name("obscura-cdp-accept".into())
         .spawn(move || {
@@ -584,6 +604,7 @@ pub async fn start_with_serve_options_limit_and_ready_file(
                                 accept_allowed_origins.as_deref(),
                                 &ws_tx,
                                 &head,
+                                &http_registry,
                             ) {
                                 if !format!("{}", e).contains("close") {
                                     error!("Accept dispatch error: {}", e);
@@ -718,6 +739,8 @@ pub async fn start_with_serve_options_limit_and_ready_file(
             shutdown_notify.clone(),
             live_connections.clone(),
             page_target,
+            target_registry.clone(),
+            remote_owners.clone(),
         );
     }
 
@@ -896,6 +919,8 @@ fn run_connection(
     shutdown_notify: Arc<Notify>,
     live_connections: Arc<AtomicUsize>,
     page_target: Option<String>,
+    target_registry: TargetRegistry,
+    remote_owners: RemoteOwners,
 ) {
     // Releases the slot reserved by the accept loop when the thread unwinds,
     // however it exits — clean close, error return, or panic. A plain
@@ -942,6 +967,7 @@ fn run_connection(
             // completed navigation. Keep all page/isolate work on this thread,
             // and move only Send protocol strings and the socket to an I/O thread.
             let (msg_tx, msg_rx) = mpsc::unbounded_channel::<ServerMessage>();
+            let processor_tx = msg_tx.clone();
             let (io_stop_tx, io_stop_rx) = tokio::sync::oneshot::channel::<()>();
             let (io_done_tx, io_done_rx) = tokio::sync::oneshot::channel::<()>();
             let interrupt_routes = crate::dispatch::InterruptRoutes::default();
@@ -992,8 +1018,9 @@ fn run_connection(
                 // Run the processor in the connection future. A self-waking
                 // LocalSet task can run 61 times before Tokio services I/O,
                 // starving fetch under a continuously ready page scheduler.
-                let processor = cdp_processor(
+                let processor = cdp_processor_with_router(
                     msg_rx, default_context, shutdown_notify, interrupt_routes, page_target,
+                    target_registry, processor_tx, remote_owners,
                 );
                 tokio::pin!(processor);
                 tokio::select! {
@@ -1204,6 +1231,7 @@ fn accept_dispatch(
     allowed_origins: Option<&str>,
     ws_tx: &mpsc::Sender<(std::net::TcpStream, Option<String>)>,
     head: &str,
+    target_registry: &TargetRegistry,
 ) -> anyhow::Result<()> {
     if let Some(refusal) = control_refusal(head, bind_ip, port, forwarded, auth_token, allowed_origins) {
         refuse_control_connection(stream, refusal);
@@ -1224,7 +1252,7 @@ fn accept_dispatch(
         // The request head is already sitting in the kernel receive buffer;
         // switch back to blocking mode for the synchronous /json serve.
         let _ = stream.set_nonblocking(false);
-        return handle_http_json_blocking(stream, port, ep, head);
+        return handle_http_json_blocking(stream, port, ep, head, target_registry);
     }
     // Chrome's page-level endpoint names one target. Bind the connection to
     // that id so commands without a sessionId reach it (the /json/list URLs
@@ -1261,6 +1289,7 @@ fn handle_http_json_blocking(
     port: u16,
     endpoint: &str,
     request_head: &str,
+    target_registry: &TargetRegistry,
 ) -> anyhow::Result<()> {
     use std::io::{Read, Write};
 
@@ -1277,15 +1306,38 @@ fn handle_http_json_blocking(
             "WebKit-Version": "537.36",
             "webSocketDebuggerUrl": format!("ws://{}/devtools/browser", authority),
         }))?,
-        "list" => serde_json::to_string_pretty(&json!([{
-            "description": "",
-            "devtoolsFrontendUrl": "",
-            "id": "page-1",
-            "title": "",
-            "type": "page",
-            "url": "about:blank",
-            "webSocketDebuggerUrl": format!("ws://{}/devtools/page/page-1", authority),
-        }]))?,
+        "list" => {
+            let mut targets = target_registry.all();
+            // Before any browser-level client has connected there is no live
+            // Page yet. Keep the conventional blank target so a control-plane
+            // probe still gets a usable page websocket URL.
+            if targets.is_empty() {
+                targets.push(crate::registry::TargetInfo {
+                    target_id: "page-1".into(),
+                    title: String::new(),
+                    url: "about:blank".into(),
+                    browser_context_id: "default".into(),
+                });
+            }
+            let list: Vec<serde_json::Value> = targets
+                .into_iter()
+                .map(|target| {
+                    json!({
+                        "description": "",
+                        "devtoolsFrontendUrl": "",
+                        "id": target.target_id,
+                        "title": target.title,
+                        "type": "page",
+                        "url": target.url,
+                        "webSocketDebuggerUrl": format!(
+                            "ws://{}/devtools/page/{}",
+                            authority, target.target_id
+                        ),
+                    })
+                })
+                .collect();
+            serde_json::to_string_pretty(&list)?
+        }
         "protocol" => {
             // Chrome's /json/protocol carries the domain list; clients that
             // discover capabilities from it saw an empty protocol (#1664).
@@ -1352,24 +1404,40 @@ fn websocket_authority(request_head: &str, port: u16) -> String {
 /// per-thread, so two connections' isolates can never collide. All processors
 /// own isolated `BrowserContext` (cookie jar and HTTP client). Cookie deltas are
 /// merged into the persistence template when the connection thread exits.
-async fn cdp_processor(
+async fn cdp_processor_with_router(
     mut rx: mpsc::UnboundedReceiver<ServerMessage>,
     default_context: Arc<obscura_browser::BrowserContext>,
     shutdown_notify: Arc<Notify>,
     interrupt_routes: crate::dispatch::InterruptRoutes,
     page_target: Option<String>,
+    target_registry: TargetRegistry,
+    my_msg_tx: mpsc::UnboundedSender<ServerMessage>,
+    remote_owners: RemoteOwners,
 ) {
-    let mut ctx = CdpContext::new_with_shared_context(default_context);
+    let mut ctx = CdpContext::new_with_shared_context_and_registry(default_context, target_registry);
     ctx.interrupt_routes = interrupt_routes;
-    if let Some(page_id) = page_target {
-        match ctx.create_page_with_id(&page_id) {
-            Ok(page_id) => {
-                let session = format!("{page_id}-page-socket");
-                ctx.sessions.insert(session.clone(), page_id.clone());
-                ctx.page_socket_session = Some(session);
-                ctx.default_target = Some(page_id);
+    if let Some(page_id) = page_target.clone() {
+        let live_elsewhere = ctx.get_page(&page_id).is_none()
+            && ctx.registry.all().iter().any(|target| target.target_id == page_id);
+        if live_elsewhere {
+            // The target already exists on another connection. Chrome lets a
+            // second client attach to the same page; creating a duplicate
+            // Page here would give two isolates the same target id and make
+            // one overwrite the other in the global registry.
+            let session = format!("{page_id}-page-socket");
+            ctx.attach_session(session.clone(), page_id.clone());
+            ctx.page_socket_session = Some(session);
+            ctx.default_target = Some(page_id);
+        } else {
+            match ctx.create_page_with_id(&page_id) {
+                Ok(page_id) => {
+                    let session = format!("{page_id}-page-socket");
+                    ctx.sessions.insert(session.clone(), page_id.clone());
+                    ctx.page_socket_session = Some(session);
+                    ctx.default_target = Some(page_id);
+                }
+                Err(error) => warn!("page WebSocket target {page_id}: {error}"),
             }
-            Err(error) => warn!("page WebSocket target {page_id}: {error}"),
         }
     }
     let (itx, irx) = mpsc::unbounded_channel::<obscura_js::ops::InterceptedRequest>();
@@ -1556,12 +1624,32 @@ async fn cdp_processor(
         match msg {
             ServerMessage::NewConnection { reply_tx } => {
                 connection_reply_tx = Some(reply_tx.clone());
+                // A browser-level client gets a real blank page, matching the
+                // target /json/list has always advertised. Without it a fresh
+                // connection's Target.getTargets is empty and Puppeteer's
+                // browser.pages() has nothing to attach to.
+                let mut page_id = None;
+                let mut session_id = None;
+                if page_target.is_none() && ctx.pages.is_empty() {
+                    let pid = ctx.create_page();
+                    let sid = format!("{pid}-session");
+                    ctx.attach_session(sid.clone(), pid.clone());
+                    page_id = Some(pid);
+                    session_id = Some(sid);
+                    // Publish the new page before replying, so a
+                    // `/devtools/page/{id}` socket opened from the reply can
+                    // route to this connection immediately.
+                    sync_remote_ownership(&ctx, &remote_owners, &my_msg_tx);
+                }
                 let _ = reply_tx.send(
-                    json!({"__init": true})
+                    json!({"__init": true, "pageId": page_id, "sessionId": session_id})
                         .to_string(),
                 );
             }
             ServerMessage::Cdp(cdp_msg) => {
+                if forward_remote_cdp(&cdp_msg, &ctx, &remote_owners) {
+                    continue;
+                }
                 // Route navigation and reload through the spawn-and-defer path,
                 // not just intercepted ones. Holding the V8 lock across a
                 // multi-second navigate inside the regular dispatch wedges the
@@ -1608,6 +1696,20 @@ async fn cdp_processor(
                     }
                 }
             }
+            ServerMessage::RemoteExec { text, page_id, reply_tx } => {
+                handle_remote_exec(
+                    &mut ctx,
+                    &text,
+                    &page_id,
+                    &reply_tx,
+                    &mut rx,
+                    &mut intercept_rx,
+                    &mut intercepted_paused,
+                    &mut deferred,
+                    &mut pending_runtime,
+                )
+                .await;
+            }
         }
 
         if let (Some(reply_tx), Some((session_id, url, method, body))) = (
@@ -1631,8 +1733,16 @@ async fn cdp_processor(
         idle_pages.clear();
         runtime_pump_armed = ctx.pages.iter().any(|page| page.has_js());
         runtime_pump_error_streak = 0;
+        sync_remote_ownership(&ctx, &remote_owners, &my_msg_tx);
 
     }
+
+    // This connection is going away. Other connections must stop forwarding
+    // commands to its processor.
+    remote_owners
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, tx| !tx.same_channel(&my_msg_tx));
 
     // A serve worker outlives its sessions, but its single V8 isolate keeps
     // the finished session's incremental-GC garbage. Collect here, when no
@@ -1644,6 +1754,31 @@ async fn cdp_processor(
     // The connection thread merges this context's cookie delta into the
     // persistence template after the processor stops.
     let _ = &ctx;
+}
+
+/// Five-argument form used by the existing tests and embedders. Production
+/// connections call `cdp_processor_with_router` so they share the process-wide
+/// registry and remote-session map.
+#[cfg(test)]
+async fn cdp_processor(
+    rx: mpsc::UnboundedReceiver<ServerMessage>,
+    default_context: Arc<obscura_browser::BrowserContext>,
+    shutdown_notify: Arc<Notify>,
+    interrupt_routes: crate::dispatch::InterruptRoutes,
+    page_target: Option<String>,
+) {
+    let (my_msg_tx, _my_msg_rx) = mpsc::unbounded_channel();
+    cdp_processor_with_router(
+        rx,
+        default_context,
+        shutdown_notify,
+        interrupt_routes,
+        page_target,
+        TargetRegistry::default(),
+        my_msg_tx,
+        Arc::new(std::sync::Mutex::new(HashMap::new())),
+    )
+    .await
 }
 
 struct PausedIntercept {
@@ -1715,6 +1850,231 @@ fn release_fetch_session(
 fn is_main_document_intercept(request: &obscura_js::ops::InterceptedRequest, page_id: &str) -> bool {
     request.page_id == page_id && request.resource_type == "Document"
         && request.request_id.strip_prefix(page_id).is_some_and(|suffix| suffix.starts_with('.'))
+}
+
+/// Whether a CDP message targets a page owned by another connection, and if
+/// so forwards it there. Returns true when this connection must not dispatch
+/// it locally.
+fn forward_remote_cdp(
+    cdp_msg: &CdpMessage,
+    ctx: &CdpContext,
+    remote_owners: &RemoteOwners,
+) -> bool {
+    let Ok(req) = serde_json::from_str::<CdpRequest>(&cdp_msg.text) else {
+        return false;
+    };
+
+    // Browser-level Target.closeTarget is browser-global and may name a remote
+    // page. Route it to the owner so the live Page and its isolate really go
+    // away instead of leaving a tombstoned page alive until the owner syncs.
+    if req.session_id.is_none() && req.method == "Target.closeTarget" {
+        let Some(target_id) = req.params.get("targetId").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        if ctx.get_page(target_id).is_some() {
+            return false;
+        }
+        if !ctx.registry.all().iter().any(|target| target.target_id == target_id) {
+            return false;
+        }
+        let owner = remote_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(target_id)
+            .cloned();
+        let Some(owner) = owner else { return false };
+        let forwarded = ServerMessage::RemoteExec {
+            text: cdp_msg.text.clone(),
+            page_id: target_id.to_string(),
+            reply_tx: cdp_msg.reply_tx.clone(),
+        };
+        if owner.send(forwarded).is_err() {
+            let response = crate::types::CdpResponse::error(
+                req.id,
+                -32000,
+                "Target not found".to_string(),
+                req.session_id.clone(),
+            );
+            if let Ok(json) = serde_json::to_string(&response) {
+                let _ = cdp_msg.reply_tx.send(json);
+            }
+        }
+        return true;
+    }
+
+    let Some(session_id) = &req.session_id else {
+        // A `/devtools/page/{id}` socket addresses its target implicitly; it
+        // never sends a session id. When that target belongs to another
+        // connection, route page-domain commands there while leaving browser-
+        // global Target/Browser commands local.
+        if ctx.page_socket_session.is_none()
+            || req.method.starts_with("Target.")
+            || req.method.starts_with("Browser.")
+        {
+            return false;
+        }
+        let Some(page_id) = ctx.default_target.clone() else { return false };
+        if ctx.get_page(&page_id).is_some()
+            || !ctx.registry.all().iter().any(|target| target.target_id == page_id)
+        {
+            return false;
+        }
+        let owner = remote_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&page_id)
+            .cloned();
+        let Some(owner) = owner else { return false };
+        let forwarded = ServerMessage::RemoteExec {
+            text: cdp_msg.text.clone(),
+            page_id,
+            reply_tx: cdp_msg.reply_tx.clone(),
+        };
+        if owner.send(forwarded).is_err() {
+            let response = crate::types::CdpResponse::error(
+                req.id,
+                -32000,
+                "Target not found".to_string(),
+                req.session_id.clone(),
+            );
+            if let Ok(json) = serde_json::to_string(&response) {
+                let _ = cdp_msg.reply_tx.send(json);
+            }
+        }
+        return true;
+    };
+    let Some(page_id) = ctx.sessions.get(session_id) else { return false };
+    if page_id == "browser" || ctx.get_page(page_id).is_some() {
+        return false;
+    }
+    if !ctx.registry.all().iter().any(|target| target.target_id == *page_id) {
+        let response = crate::types::CdpResponse::error(
+            req.id,
+            -32000,
+            "Target not found".to_string(),
+            req.session_id.clone(),
+        );
+        if let Ok(json) = serde_json::to_string(&response) {
+            let _ = cdp_msg.reply_tx.send(json);
+        }
+        return true;
+    }
+    let owner = remote_owners
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(page_id)
+        .cloned();
+    let Some(owner) = owner else { return false };
+    let forwarded = ServerMessage::RemoteExec {
+        text: cdp_msg.text.clone(),
+        page_id: page_id.clone(),
+        reply_tx: cdp_msg.reply_tx.clone(),
+    };
+    if owner.send(forwarded).is_err() {
+        let response = crate::types::CdpResponse::error(
+            req.id,
+            -32000,
+            "Target not found".to_string(),
+            req.session_id.clone(),
+        );
+        if let Ok(json) = serde_json::to_string(&response) {
+            let _ = cdp_msg.reply_tx.send(json);
+        }
+    }
+    true
+}
+
+/// Execute a forwarded command against a page this connection owns. The
+/// caller's session id is rewritten to this connection's session, and every
+/// outgoing message is rewritten back so the caller can correlate it.
+#[allow(clippy::too_many_arguments)]
+async fn handle_remote_exec(
+    ctx: &mut CdpContext,
+    text: &str,
+    page_id: &str,
+    caller_reply_tx: &mpsc::UnboundedSender<String>,
+    rx: &mut mpsc::UnboundedReceiver<ServerMessage>,
+    intercept_rx: &mut Option<mpsc::UnboundedReceiver<obscura_js::ops::InterceptedRequest>>,
+    intercepted_paused: &mut HashMap<String, PausedIntercept>,
+    deferred: &mut std::collections::VecDeque<ServerMessage>,
+    pending_runtime: &mut Vec<PendingRuntimeReply>,
+) {
+    let Ok(mut req) = serde_json::from_str::<CdpRequest>(text) else {
+        return;
+    };
+    let caller_session = req.session_id.clone();
+    let owner_session = ctx
+        .sessions
+        .iter()
+        .find(|(_, owner)| owner.as_str() == page_id)
+        .map(|(session_id, _)| session_id.clone())
+        .unwrap_or_else(|| {
+            let session_id = ctx.next_target_session(page_id);
+            ctx.attach_session(session_id.clone(), page_id.to_string());
+            session_id
+        });
+    req.session_id = Some(owner_session.clone());
+    let rewritten = serde_json::to_string(&req).unwrap_or_else(|_| text.to_string());
+
+    let (wrap_tx, mut wrap_rx) = mpsc::unbounded_channel::<String>();
+    let caller_tx = caller_reply_tx.clone();
+    let owner_sid = owner_session.clone();
+    tokio::task::spawn_local(async move {
+        while let Some(message) = wrap_rx.recv().await {
+            if let Some(out) = rewrite_session_id(&message, &owner_sid, caller_session.as_deref()) {
+                let _ = caller_tx.send(out);
+            }
+        }
+    });
+
+    if is_navigate_method(&req) {
+        process_with_interception(
+            &rewritten, ctx, &wrap_tx, rx, intercept_rx, intercepted_paused, deferred, true,
+        )
+        .await;
+    } else {
+        let fetch_was_resolved = rewritten.contains("Fetch.")
+            && handle_fetch_resolution(&rewritten, &wrap_tx, intercepted_paused);
+        if !fetch_was_resolved {
+            process_cdp_message_with_pending(&rewritten, ctx, &wrap_tx, Some(pending_runtime)).await;
+        }
+    }
+}
+
+fn rewrite_session_id(message: &str, from: &str, to: Option<&str>) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(message).ok()?;
+    let object = value.as_object_mut()?;
+    if object.get("sessionId").and_then(|value| value.as_str()) != Some(from) {
+        return Some(message.to_string());
+    }
+    match to {
+        Some(caller) => {
+            object.insert("sessionId".into(), json!(caller));
+        }
+        None => {
+            object.remove("sessionId");
+        }
+    }
+    serde_json::to_string(&value).ok()
+}
+
+/// Keep the process-wide owner map current after every processed message.
+fn sync_remote_ownership(
+    ctx: &CdpContext,
+    remote_owners: &RemoteOwners,
+    my_msg_tx: &mpsc::UnboundedSender<ServerMessage>,
+) {
+    let mut owners = remote_owners.lock().unwrap_or_else(|e| e.into_inner());
+    owners.retain(|id, tx| {
+        if ctx.pages.iter().any(|page| &page.id == id) {
+            true
+        } else {
+            !tx.same_channel(my_msg_tx)
+        }
+    });
+    for page in &ctx.pages {
+        owners.insert(page.id.clone(), my_msg_tx.clone());
+    }
 }
 
 fn emit_intercepted_request(
@@ -2417,6 +2777,25 @@ async fn process_with_interception(
                         ctx.attach_session(sid.clone(), pid.clone());
                         let _ = new_tx.send(json!({"__init": true, "pageId": pid, "sessionId": sid}).to_string());
                     }
+                    ServerMessage::RemoteExec { text, page_id, reply_tx } => {
+                        // Same V8 hazard as any other session command: defer
+                        // until the navigation task has released the isolate.
+                        if deferred.len() >= MAX_DEFERRED_MESSAGES {
+                            if let Ok(req) = serde_json::from_str::<CdpRequest>(&text) {
+                                let response = crate::types::CdpResponse::error(
+                                    req.id,
+                                    -32000,
+                                    "Server busy: navigation in progress, try again later".to_string(),
+                                    req.session_id,
+                                );
+                                if let Ok(json) = serde_json::to_string(&response) {
+                                    let _ = reply_tx.send(json);
+                                }
+                            }
+                        } else {
+                            deferred.push_back(ServerMessage::RemoteExec { text, page_id, reply_tx });
+                        }
+                    }
                     ServerMessage::Cdp(msg) => {
                         if let Ok(command) = serde_json::from_str::<CdpRequest>(&msg.text) {
                             if command.method == "Fetch.disable" {
@@ -2556,6 +2935,12 @@ async fn process_with_interception(
     let reached_network_idle = page.lifecycle.is_network_idle();
 
     ctx.pages.push(page);
+
+    // The spawned navigation path removes the Page from `ctx.pages` for the
+    // duration of the load, so refresh the global target view once it is back.
+    // Without this, connections that do not own the page keep seeing its
+    // pre-navigation url until the owner happens to call Target.getTargets.
+    ctx.sync_registry();
 
     let response = if cancelled {
         crate::types::CdpResponse::success(req.id,
@@ -2754,6 +3139,15 @@ async fn process_cdp_message_with_pending(
     // Playwright awaits the response and immediately reads state wired up
     // by those events; if the response lands first, accessing
     // Target._page errors with "Cannot read properties of undefined".
+    // Target.setDiscoverTargets is the exception: Chromium acknowledges it
+    // before flooding targetCreated for existing targets. Puppeteer's
+    // TargetManager snapshots the targets known when the response resolves and
+    // waits for each to attach; a flood that arrives first leaves it waiting.
+    if req.method == "Target.setDiscoverTargets" {
+        if let Ok(json) = serde_json::to_string(&response) {
+            let _ = reply_tx.send(json);
+        }
+    }
     for event in ctx.pending_events.drain(..) {
         if let Ok(json) = serde_json::to_string(&event) {
             let _ = reply_tx.send(json);
@@ -2764,7 +3158,7 @@ async fn process_cdp_message_with_pending(
         pending.push(PendingRuntimeReply {
             id: req.id, session_id: req.session_id, reply_tx: reply_tx.clone(), evaluation,
         });
-    } else {
+    } else if req.method != "Target.setDiscoverTargets" {
         if let Ok(json) = serde_json::to_string(&response) { let _ = reply_tx.send(json); }
     }
 
@@ -2835,8 +3229,7 @@ fn fast_path_response(
         "Performance.enable" | "Log.enable" | "Security.enable" |
         "CSS.enable" | "Accessibility.enable" | "ServiceWorker.enable" |
         "Inspector.enable" | "Debugger.enable" | "Profiler.enable" |
-        "HeapProfiler.enable" | "Overlay.enable" | "Storage.enable" |
-        "Target.setAutoAttach" => {
+        "HeapProfiler.enable" | "Overlay.enable" | "Storage.enable" => {
             Some(json!({}))
         }
         "Browser.getVersion" => {
@@ -2961,6 +3354,14 @@ async fn handle_connection_ws(
 
 #[cfg(test)]
 mod tests {
+    fn test_default_context() -> std::sync::Arc<obscura_browser::BrowserContext> {
+        crate::dispatch::CdpContext::new().default_context.clone()
+    }
+
+    fn test_remote_owners() -> super::RemoteOwners {
+        std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()))
+    }
+
     struct InputTestConnection {
         server_tx: Option<tokio::sync::mpsc::UnboundedSender<super::ServerMessage>>,
         reply_tx: tokio::sync::mpsc::UnboundedSender<String>,
@@ -2972,7 +3373,7 @@ mod tests {
     impl InputTestConnection {
         async fn start() -> Self {
             std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
-            let context = crate::dispatch::CdpContext::new().default_context;
+            let context = test_default_context();
             let (server_tx, server_rx) = tokio::sync::mpsc::unbounded_channel();
             let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel();
             let processor = tokio::task::spawn_local(super::cdp_processor(
@@ -3784,7 +4185,7 @@ mod tests {
             let head = format!("GET {target} HTTP/1.1\r\nHost: {address}\r\n{extra}\r\n");
             client.write_all(head.as_bytes()).unwrap();
             let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-            super::accept_dispatch(server, address.ip(), address.port(), None, None, None, &tx, &head).unwrap();
+            super::accept_dispatch(server, address.ip(), address.port(), None, None, None, &tx, &head, &crate::registry::TargetRegistry::default()).unwrap();
             if let Some(key) = endpoint {
                 assert!(rx.try_recv().is_err(), "HTTP endpoint must not be forwarded: {target}");
                 let mut response = String::new();
@@ -3988,9 +4389,10 @@ mod tests {
         let accept = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             stream.set_nodelay(true).unwrap();
-            let context = crate::dispatch::CdpContext::new().default_context;
+            let context = test_default_context();
             super::run_connection(stream.into_std().unwrap(), context.clone(), context,
-                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server, None);
+                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server, None,
+                crate::registry::TargetRegistry::default(), test_remote_owners());
         });
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/devtools/browser")).await.unwrap();
         accept.await.unwrap();
@@ -4046,9 +4448,10 @@ mod tests {
         let live_server = live.clone();
         let accept = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let context = crate::dispatch::CdpContext::new().default_context;
+            let context = test_default_context();
             super::run_connection(stream.into_std().unwrap(), context.clone(), context,
-                Arc::new(std::sync::Mutex::new(())), Arc::new(Notify::new()), live_server, None);
+                Arc::new(std::sync::Mutex::new(())), Arc::new(Notify::new()), live_server, None,
+                crate::registry::TargetRegistry::default(), test_remote_owners());
         });
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/devtools/browser")).await.unwrap();
         accept.await.unwrap();
@@ -4108,12 +4511,13 @@ mod tests {
         let live = Arc::new(AtomicUsize::new(0));
         let live_server = live.clone();
         let accept = tokio::spawn(async move {
-            let context = crate::dispatch::CdpContext::new().default_context;
+            let context = test_default_context();
             for _ in 0..8 {
                 let (stream, _) = listener.accept().await.unwrap();
                 live_server.fetch_add(1, Ordering::AcqRel);
                 super::run_connection(stream.into_std().unwrap(), context.clone(), context.clone(),
-                    Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server.clone(), None);
+                    Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server.clone(), None,
+                    crate::registry::TargetRegistry::default(), test_remote_owners());
             }
         });
         for _ in 0..8 {
@@ -4187,9 +4591,10 @@ mod tests {
         let accept = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             stream.set_nodelay(true).unwrap();
-            let context = crate::dispatch::CdpContext::new().default_context;
+            let context = test_default_context();
             super::run_connection(stream.into_std().unwrap(), context.clone(), context,
-                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server, None);
+                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server, None,
+                crate::registry::TargetRegistry::default(), test_remote_owners());
         });
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/devtools/browser")).await.unwrap();
         accept.await.unwrap();
@@ -4292,7 +4697,7 @@ mod tests {
                 let (server_tx, server_rx) = tokio::sync::mpsc::unbounded_channel();
                 let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel();
                 let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
-                let default_context = crate::dispatch::CdpContext::new().default_context;
+                let default_context = test_default_context();
                 let processor = tokio::task::spawn_local(super::cdp_processor(
                     server_rx,
                     default_context,
@@ -4431,7 +4836,7 @@ mod tests {
                 let (server_tx, server_rx) = tokio::sync::mpsc::unbounded_channel();
                 let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel();
                 let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
-                let default_context = crate::dispatch::CdpContext::new().default_context;
+                let default_context = test_default_context();
                 let processor = tokio::task::spawn_local(super::cdp_processor(
                     server_rx,
                     default_context,
@@ -4629,7 +5034,7 @@ mod tests {
         tokio::task::LocalSet::new().run_until(async {
             let (server_tx, server_rx) = tokio::sync::mpsc::unbounded_channel();
             let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel();
-            let context = crate::dispatch::CdpContext::new().default_context;
+            let context = test_default_context();
             let processor = tokio::task::spawn_local(super::cdp_processor(
                 server_rx, context, std::sync::Arc::new(tokio::sync::Notify::new()), Default::default(),
                 None,
@@ -4720,7 +5125,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn pending_runtime_evaluations_do_not_block_their_resolver() {
-        use super::{cdp_processor, CdpContext, CdpMessage, ServerMessage};
+        use super::{cdp_processor, CdpMessage, ServerMessage};
         use serde_json::Value;
         use std::time::Duration;
         use tokio::sync::mpsc;
@@ -4728,7 +5133,7 @@ mod tests {
             let (server_tx, server_rx) = mpsc::unbounded_channel();
             let (reply_tx, mut reply_rx) = mpsc::unbounded_channel();
             let processor = tokio::task::spawn_local(cdp_processor(
-                server_rx, CdpContext::new().default_context,
+                server_rx, test_default_context(),
                 std::sync::Arc::new(tokio::sync::Notify::new()), Default::default(),
                 None,
             ));
@@ -4812,7 +5217,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn awaited_runtime_requests_keep_servicing_route_replies() {
-        use super::{cdp_processor, CdpContext, CdpMessage, ServerMessage};
+        use super::{cdp_processor, CdpMessage, ServerMessage};
         use serde_json::Value;
         use std::time::Duration;
         use tokio::sync::mpsc;
@@ -4820,7 +5225,7 @@ mod tests {
         tokio::task::LocalSet::new().run_until(async {
             let (server_tx, server_rx) = mpsc::unbounded_channel();
             let (reply_tx, mut reply_rx) = mpsc::unbounded_channel();
-            let context = CdpContext::new().default_context;
+            let context = test_default_context();
             let processor = tokio::task::spawn_local(cdp_processor(
                 server_rx, context, std::sync::Arc::new(tokio::sync::Notify::new()), Default::default(),
                 None,
@@ -4913,7 +5318,7 @@ mod tests {
         tokio::task::LocalSet::new().run_until(async {
             let (server_tx, server_rx) = tokio::sync::mpsc::unbounded_channel();
             let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel();
-            let context = crate::dispatch::CdpContext::new().default_context;
+            let context = test_default_context();
             let processor = tokio::task::spawn_local(super::cdp_processor(
                 server_rx, context, std::sync::Arc::new(tokio::sync::Notify::new()), Default::default(),
                 None,

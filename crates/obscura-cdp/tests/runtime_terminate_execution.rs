@@ -88,7 +88,7 @@ async fn response(ws: &mut Ws, id: u64, within: Duration) -> Value {
     }
 }
 
-async fn open_page(port: u16) -> (Ws, String) {
+async fn open_page(port: u16) -> (Ws, String, String) {
     let (inner, _) = connect_async(format!("ws://127.0.0.1:{port}/devtools/browser"))
         .await
         .unwrap();
@@ -99,7 +99,7 @@ async fn open_page(port: u16) -> (Ws, String) {
     send(&mut ws, json!({"id": 2, "method": "Target.attachToTarget", "params": {"targetId": target_id, "flatten": true}})).await;
     let attached = response(&mut ws, 2, Duration::from_secs(10)).await;
     let session = attached["result"]["sessionId"].as_str().unwrap().to_string();
-    (ws, session)
+    (ws, session, target_id)
 }
 
 async fn evaluate(ws: &mut Ws, session: &str, id: u64, expression: &str) -> Value {
@@ -141,7 +141,7 @@ async fn check_busy_evaluate() {
     local
         .run_until(async {
             let port = start_server().await;
-            let (mut ws, session) = open_page(port).await;
+            let (mut ws, session, _) = open_page(port).await;
             send(&mut ws, json!({"id": 10, "sessionId": session, "method": "Runtime.evaluate",
                 "params": {"expression": "while (true) {}", "returnByValue": true}})).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -172,7 +172,7 @@ async fn terminate_execution_interrupts_a_busy_timer_task() {
     local
         .run_until(async {
             let port = start_server().await;
-            let (mut ws, session) = open_page(port).await;
+            let (mut ws, session, _) = open_page(port).await;
             let (_, other) = another_page(&mut ws, 3).await;
 
             let scheduled = evaluate(&mut ws, &session, 10,
@@ -206,7 +206,7 @@ async fn terminate_execution_interrupts_a_busy_parser_script_during_navigation()
             )
             .await;
             let port = start_server().await;
-            let (mut ws, session) = open_page(port).await;
+            let (mut ws, session, _) = open_page(port).await;
             let (_, other) = another_page(&mut ws, 3).await;
 
             send(&mut ws, json!({"id": 10, "sessionId": session, "method": "Page.navigate",
@@ -234,7 +234,7 @@ async fn terminate_execution_without_running_script_is_a_no_op() {
     local
         .run_until(async {
             let port = start_server().await;
-            let (mut ws, session) = open_page(port).await;
+            let (mut ws, session, _) = open_page(port).await;
 
             send(&mut ws, json!({"id": 10, "sessionId": session, "method": "Runtime.terminateExecution"})).await;
             let terminated = response(&mut ws, 10, Duration::from_secs(2)).await;
@@ -250,15 +250,15 @@ async fn terminate_execution_without_running_script_is_a_no_op() {
 async fn terminate_execution_routes_sessions_and_accepts_escaped_json() {
     tokio::task::LocalSet::new().run_until(async {
         let port = start_server().await;
-        let (mut ws, session) = open_page(port).await;
+        let (mut ws, session, session_target) = open_page(port).await;
         let (_, other) = another_page(&mut ws, 3).await;
-        let (mut independent, independent_session) = open_page(port).await;
+        let (mut independent, independent_session, _) = open_page(port).await;
         let (closed_target, closed_session) = another_page(&mut ws, 90).await;
         send(&mut ws, json!({"id": 92, "method": "Target.closeTarget", "params": {"targetId": closed_target}})).await;
         assert_eq!(response(&mut ws, 92, Duration::from_secs(5)).await["result"]["success"], true);
-        send(&mut ws, json!({"id": 5, "method": "Target.attachToTarget", "params": {"targetId": "page-1", "flatten": true}})).await;
+        send(&mut ws, json!({"id": 5, "method": "Target.attachToTarget", "params": {"targetId": session_target, "flatten": true}})).await;
         let alias = response(&mut ws, 5, Duration::from_secs(5)).await["result"]["sessionId"].as_str().unwrap().to_string();
-        send(&mut ws, json!({"id": 6, "method": "Target.attachToTarget", "params": {"targetId": "page-1", "flatten": true}})).await;
+        send(&mut ws, json!({"id": 6, "method": "Target.attachToTarget", "params": {"targetId": session_target, "flatten": true}})).await;
         let detached = response(&mut ws, 6, Duration::from_secs(5)).await["result"]["sessionId"].as_str().unwrap().to_string();
         send(&mut ws, json!({"id": 7, "method": "Target.detachFromTarget", "params": {"sessionId": detached}})).await;
         response(&mut ws, 7, Duration::from_secs(5)).await;
@@ -318,7 +318,7 @@ async fn response_helper_preserves_replies_that_arrive_before_the_interrupt_ack(
 async fn terminate_execution_during_network_idle_does_not_fail_navigation() {
     tokio::task::LocalSet::new().run_until(async {
         let port = start_server().await;
-        let (mut ws, session) = open_page(port).await;
+        let (mut ws, session, _) = open_page(port).await;
         send(&mut ws, json!({"id": 10, "sessionId": session, "method": "Page.navigate",
             "params": {"url": "data:text/html,<title>quiet</title><body>ready", "waitUntil": "networkidle0"}})).await;
         // Network-idle requires a 500ms quiet window after the document loads.
@@ -358,7 +358,7 @@ async fn terminate_execution_during_script_fetch_does_not_poison_the_script() {
             }
         });
         let port = start_server().await;
-        let (mut ws, session) = open_page(port).await;
+        let (mut ws, session, _) = open_page(port).await;
         send(&mut ws, json!({"id": 10, "sessionId": session, "method": "Page.navigate",
             "params": {"url": format!("http://127.0.0.1:{site}/"), "waitUntil": "load"}})).await;
         tokio::time::timeout(Duration::from_secs(3), request_seen).await.unwrap().unwrap();
@@ -379,7 +379,7 @@ async fn manual_termination_preserves_the_original_parser_phase_deadline() {
     tokio::task::LocalSet::new().run_until(async {
         let site = serve_html("<!doctype html><title>phase</title><script>globalThis.firstStarted=true;while(true){};globalThis.firstFinished=true;</script><script>globalThis.secondStarted=true;var secondStart=Date.now();while(Date.now()-secondStart<4000){};globalThis.secondFinished=true;</script>").await;
         let port = start_server().await;
-        let (mut ws, session) = open_page(port).await;
+        let (mut ws, session, _) = open_page(port).await;
         let began = Instant::now();
         send(&mut ws, json!({"id": 10, "sessionId": session, "method": "Page.navigate",
             "params": {"url": format!("http://127.0.0.1:{site}/"), "waitUntil": "load"}})).await;

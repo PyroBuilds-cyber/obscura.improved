@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::domains;
 use crate::domains::fetch::FetchInterceptState;
+use crate::registry::{TargetInfo, TargetRegistry};
 use crate::types::{CdpEvent, CdpRequest, CdpResponse};
 
 pub(crate) const LIFECYCLE_PHASES: [&str; 5] = [
@@ -94,7 +95,12 @@ pub struct CdpContext {
     next_screencast_session_id: i64,
     pub default_context: Arc<BrowserContext>,
     pub browser_contexts: HashMap<String, Arc<BrowserContext>>,
-    page_counter: u32,
+    /// Process-wide page target registry. `pages` below holds the live Page
+    /// objects this connection owns (thread-confined V8 isolates), while the
+    /// registry mirrors their metadata so Target.getTargets on any connection
+    /// and `/json/list` see every live page. It also mints globally unique
+    /// page ids.
+    pub registry: TargetRegistry,
     browser_context_counter: u32,
     target_session_counter: u64,
     pub preload_scripts: Vec<(String, String)>, // (identifier, source)
@@ -198,6 +204,15 @@ impl CdpContext {
     /// context. The server passes a fresh isolated context per WebSocket; tests
     /// and embedders may construct their own.
     pub fn new_with_shared_context(default_context: Arc<BrowserContext>) -> Self {
+        Self::new_with_shared_context_and_registry(default_context, TargetRegistry::default())
+    }
+
+    /// As `new_with_shared_context`, joined to a process-wide target registry
+    /// shared with every other connection and the HTTP control plane.
+    pub fn new_with_shared_context_and_registry(
+        default_context: Arc<BrowserContext>,
+        registry: TargetRegistry,
+    ) -> Self {
         let valid_context_ids = HashSet::new();
         CdpContext {
             pages: Vec::new(),
@@ -218,7 +233,7 @@ impl CdpContext {
             next_screencast_session_id: 0,
             default_context,
             browser_contexts: HashMap::new(),
-            page_counter: 0,
+            registry,
             browser_context_counter: 0,
             target_session_counter: 0,
             preload_scripts: Vec::new(),
@@ -291,8 +306,7 @@ impl CdpContext {
                 .ok_or_else(|| format!("Browser context not found: {}", id))?,
             None => self.default_context.clone(),
         };
-        self.page_counter += 1;
-        let page_id = format!("page-{}", self.page_counter);
+        let page_id = format!("page-{}", self.registry.next_page_id());
         let mut page = Page::new(page_id.clone(), context);
         // CDP is a browser protocol: a client navigates and may capture a
         // screenshot, PDF or screencast at any point afterwards. Keep Chromium's
@@ -300,10 +314,20 @@ impl CdpContext {
         // OBSCURA_RENDER_INTENT=0 remains the diagnostic override.
         page.set_render_intent(true);
         page.navigate_blank();
+        let browser_context_id = page.context.id.clone();
+        let title = page.title.clone();
+        let url = page.url_string();
         self.pages.push(page);
         self.current_loader_ids
             .insert(page_id.clone(), format!("loader-blank-{page_id}"));
         self.lifecycle_timestamps.insert(page_id.clone(), [Some(domains::page::timestamp()); 5]);
+        let info = TargetInfo {
+            target_id: page_id.clone(),
+            title,
+            url,
+            browser_context_id,
+        };
+        self.registry.upsert(info);
         Ok(page_id)
     }
 
@@ -317,12 +341,12 @@ impl CdpContext {
         if self.get_page(page_id).is_some() {
             return Err(format!("Target already exists: {page_id}"));
         }
-        if let Some(number) = page_id.strip_prefix("page-").and_then(|n| n.parse::<u32>().ok()) {
-            self.page_counter = self.page_counter.max(number);
-        }
         let mut page = Page::new(page_id.to_string(), self.default_context.clone());
         page.set_render_intent(true);
         page.navigate_blank();
+        let browser_context_id = page.context.id.clone();
+        let title = page.title.clone();
+        let url = page.url_string();
         self.pages.push(page);
         self.current_loader_ids
             .insert(page_id.to_string(), format!("loader-blank-{page_id}"));
@@ -330,7 +354,36 @@ impl CdpContext {
             page_id.to_string(),
             [Some(domains::page::timestamp()); 5],
         );
+        let info = TargetInfo {
+            target_id: page_id.to_string(),
+            title,
+            url,
+            browser_context_id,
+        };
+        self.registry.upsert(info);
         Ok(page_id.to_string())
+    }
+
+    /// Refresh this context's pages in the shared registry, and drop pages
+    /// remotely closed through `Target.closeTarget`.
+    pub fn sync_registry(&mut self) {
+        let closed: Vec<String> = self
+            .pages
+            .iter()
+            .filter(|page| self.registry.is_closed(&page.id))
+            .map(|page| page.id.clone())
+            .collect();
+        for page_id in closed {
+            self.remove_page(&page_id);
+        }
+        for page in &self.pages {
+            self.registry.upsert(TargetInfo {
+                target_id: page.id.clone(),
+                title: page.title.clone(),
+                url: page.url_string(),
+                browser_context_id: page.context.id.clone(),
+            });
+        }
     }
 
     pub fn browser_context(&self, id: &str) -> Option<&Arc<BrowserContext>> {
@@ -489,6 +542,7 @@ impl CdpContext {
         self.page_isolated_worlds.remove(id);
         self.sessions.retain(|_, v| v != id);
         self.interrupt_routes.lock().unwrap().retain(|_, page| page != id);
+        self.registry.remove_pages(&[id.to_string()]);
     }
 
     fn allocate_context(
@@ -699,6 +753,17 @@ impl CdpContext {
             }
         }
         self.get_page_mut(&page_id)
+    }
+}
+
+impl Drop for CdpContext {
+    fn drop(&mut self) {
+        // The connection's pages die with its context; remove their global
+        // target entries so they cannot shadow live targets elsewhere.
+        let page_ids: Vec<String> = self.pages.iter().map(|page| page.id.clone()).collect();
+        if !page_ids.is_empty() {
+            self.registry.remove_pages(&page_ids);
+        }
     }
 }
 

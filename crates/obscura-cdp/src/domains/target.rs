@@ -12,6 +12,7 @@ pub async fn handle(
 ) -> Result<Value, String> {
     match method {
         "setDiscoverTargets" => {
+            ctx.sync_registry();
             ctx.pending_events.push(CdpEvent::new(
                 "Target.targetCreated",
                 json!({
@@ -26,18 +27,22 @@ pub async fn handle(
                     }
                 }),
             ));
-            for page in &ctx.pages {
+            for target in ctx.registry.all() {
+                let attached = ctx
+                    .sessions
+                    .values()
+                    .any(|page_id| *page_id == target.target_id);
                 ctx.pending_events.push(CdpEvent::new(
                     "Target.targetCreated",
                     json!({
                         "targetInfo": {
-                            "targetId": page.id,
+                            "targetId": target.target_id,
                             "type": "page",
-                            "title": page.title,
-                            "url": page.url_string(),
-                            "attached": false,
+                            "title": target.title,
+                            "url": target.url,
+                            "attached": attached,
                             "canAccessOpener": false,
-                            "browserContextId": page.context.id,
+                            "browserContextId": target.browser_context_id,
                         }
                     }),
                 ));
@@ -45,18 +50,26 @@ pub async fn handle(
             Ok(json!({}))
         }
         "getTargets" => {
+            // The shared registry is a mirror; this connection's live Page
+            // objects are the freshest source for url and title.
+            ctx.sync_registry();
             let targets: Vec<Value> = ctx
-                .pages
-                .iter()
-                .map(|page| {
+                .registry
+                .all()
+                .into_iter()
+                .map(|target| {
+                    let attached = ctx
+                        .sessions
+                        .values()
+                        .any(|page_id| *page_id == target.target_id);
                     json!({
-                        "targetId": page.id,
+                        "targetId": target.target_id,
                         "type": "page",
-                        "title": page.title,
-                        "url": page.url_string(),
-                        "attached": true,
+                        "title": target.title,
+                        "url": target.url,
+                        "attached": attached,
                         "canAccessOpener": false,
-                        "browserContextId": page.context.id,
+                        "browserContextId": target.browser_context_id,
                     })
                 })
                 .collect();
@@ -111,6 +124,8 @@ pub async fn handle(
             if let Some((frame_id, origin)) = committed_document {
                 ctx.commit_default_context(&page_id, &frame_id, &origin);
             }
+
+            ctx.sync_registry();
 
             ctx.attach_session(session_id.clone(), page_id.clone());
 
@@ -183,36 +198,71 @@ pub async fn handle(
                 .get("targetId")
                 .and_then(|v| v.as_str())
                 .ok_or("targetId required")?;
-            if ctx.get_page(target_id).is_none() {
-                return Err("Target not found".to_string());
+            if target_id == "browser" {
+                let session_id = format!("browser-{}", uuid::Uuid::new_v4());
+                ctx.attach_session(session_id.clone(), "browser".to_string());
+                ctx.pending_events.push(CdpEvent::new(
+                    "Target.attachedToTarget",
+                    json!({
+                        "sessionId": session_id,
+                        "targetInfo": {
+                            "targetId": "browser",
+                            "type": "browser",
+                            "title": "",
+                            "url": "",
+                            "attached": true,
+                            "canAccessOpener": false,
+                            "browserContextId": "",
+                        },
+                        "waitingForDebugger": false,
+                    }),
+                ));
+                return Ok(json!({ "sessionId": session_id }));
             }
+            ctx.sync_registry();
+            let registry_target = ctx
+                .registry
+                .all()
+                .into_iter()
+                .find(|target| target.target_id == target_id)
+                .ok_or_else(|| "Target not found".to_string())?;
             let session_id = ctx.next_target_session(target_id);
             ctx.attach_session(session_id.clone(), target_id.to_string());
 
-            if let Some(page) = ctx.get_page(target_id) {
-                let params = json!({
-                    "sessionId": session_id,
-                    "targetInfo": {
-                        "targetId": target_id,
-                        "type": "page",
-                        "title": page.title,
-                        "url": page.url_string(),
-                        "attached": true,
-                        "canAccessOpener": false,
-                        "browserContextId": page.context.id,
-                    },
-                    "waitingForDebugger": false,
-                });
-                let event = match parent_session_id {
-                    Some(parent_session_id) => CdpEvent::with_session(
-                        "Target.attachedToTarget",
-                        params,
-                        parent_session_id.clone(),
-                    ),
-                    None => CdpEvent::new("Target.attachedToTarget", params),
-                };
-                ctx.pending_events.push(event);
-            }
+            let (title, url, browser_context_id) = match ctx.get_page(target_id) {
+                Some(page) => (
+                    page.title.clone(),
+                    page.url_string(),
+                    page.context.id.clone(),
+                ),
+                None => (
+                    registry_target.title,
+                    registry_target.url,
+                    registry_target.browser_context_id,
+                ),
+            };
+            let params = json!({
+                "sessionId": session_id,
+                "targetInfo": {
+                    "targetId": target_id,
+                    "type": "page",
+                    "title": title,
+                    "url": url,
+                    "attached": true,
+                    "canAccessOpener": false,
+                    "browserContextId": browser_context_id,
+                },
+                "waitingForDebugger": false,
+            });
+            let event = match parent_session_id {
+                Some(parent_session_id) => CdpEvent::with_session(
+                    "Target.attachedToTarget",
+                    params,
+                    parent_session_id.clone(),
+                ),
+                None => CdpEvent::new("Target.attachedToTarget", params),
+            };
+            ctx.pending_events.push(event);
 
             Ok(json!({ "sessionId": session_id }))
         }
@@ -221,10 +271,73 @@ pub async fn handle(
                 .get("targetId")
                 .and_then(|v| v.as_str())
                 .ok_or("targetId required")?;
-            close_target(ctx, target_id);
+            ctx.sync_registry();
+            if !ctx.registry.all().iter().any(|target| target.target_id == target_id) {
+                return Err("Target not found".to_string());
+            }
+            if ctx.get_page(target_id).is_some() {
+                close_target(ctx, target_id);
+            } else {
+                // The live Page belongs to another connection's thread. Drop
+                // this connection's routes and tombstone the id so the owner
+                // cannot resurrect it on its next sync.
+                let sessions: Vec<String> = ctx
+                    .sessions
+                    .iter()
+                    .filter(|(_, page_id)| page_id.as_str() == target_id)
+                    .map(|(session_id, _)| session_id.clone())
+                    .collect();
+                for session_id in &sessions {
+                    ctx.detach_session(session_id);
+                }
+                ctx.registry.mark_closed(&[target_id.to_string()]);
+                ctx.pending_events.push(CdpEvent::new(
+                    "Target.targetDestroyed",
+                    json!({ "targetId": target_id }),
+                ));
+            }
             Ok(json!({ "success": true }))
         }
-        "setAutoAttach" => Ok(json!({})),
+        "setAutoAttach" => {
+            // Browser-level auto-attach announces this connection's own pages
+            // with usable sessions. Puppeteer's `browser.pages()` is populated
+            // only from session-bearing attachedToTarget events. Remote pages
+            // stay discoverable and explicitly attachable; they are not
+            // auto-attached because their Page events are not routed here.
+            if parent_session_id.is_none()
+                && params.get("autoAttach").and_then(Value::as_bool).unwrap_or(false)
+            {
+                let own_pages: Vec<String> = ctx.pages.iter().map(|page| page.id.clone()).collect();
+                for page_id in own_pages {
+                    let existing = ctx
+                        .sessions
+                        .iter()
+                        .find(|(_, owner)| owner.as_str() == page_id)
+                        .map(|(session_id, _)| session_id.clone());
+                    let session_id = existing.unwrap_or_else(|| ctx.next_target_session(&page_id));
+                    ctx.attach_session(session_id.clone(), page_id.clone());
+                    if let Some(page) = ctx.get_page(&page_id) {
+                        ctx.pending_events.push(CdpEvent::new(
+                            "Target.attachedToTarget",
+                            json!({
+                                "sessionId": session_id,
+                                "targetInfo": {
+                                    "targetId": page_id,
+                                    "type": "page",
+                                    "title": page.title,
+                                    "url": page.url_string(),
+                                    "attached": true,
+                                    "canAccessOpener": false,
+                                    "browserContextId": page.context.id,
+                                },
+                                "waitingForDebugger": false,
+                            }),
+                        ));
+                    }
+                }
+            }
+            Ok(json!({}))
+        }
         "detachFromTarget" => {
             if let Some(session_id) = params.get("sessionId").and_then(Value::as_str) {
                 let page_id = ctx.detach_session(session_id);
@@ -298,16 +411,30 @@ pub async fn handle(
                 .or(session_target.as_deref());
             match target_id {
                 Some(id) => {
-                    let page = ctx.get_page(id).ok_or("Target not found")?;
+                    let (title, url, browser_context_id) = match ctx.get_page(id) {
+                        Some(page) => (
+                            page.title.clone(),
+                            page.url_string(),
+                            page.context.id.clone(),
+                        ),
+                        None => {
+                            // The page belongs to another connection. Its
+                            // metadata is still part of the global target view.
+                            let target = ctx.registry.all().into_iter()
+                                .find(|target| target.target_id == id)
+                                .ok_or("Target not found")?;
+                            (target.title, target.url, target.browser_context_id)
+                        }
+                    };
                     Ok(json!({
                         "targetInfo": {
                             "targetId": id,
                             "type": "page",
-                            "title": page.title,
-                            "url": page.url_string(),
+                            "title": title,
+                            "url": url,
                             "attached": true,
                             "canAccessOpener": false,
-                            "browserContextId": page.context.id,
+                            "browserContextId": browser_context_id,
                         }
                     }))
                 }
@@ -664,5 +791,67 @@ mod tests {
             "canAccessOpener must be present on every TargetInfo, got: {result}"
         );
         assert_eq!(info["canAccessOpener"], false);
+    }
+
+    #[tokio::test]
+    async fn shared_registry_exposes_remote_pages_and_routes_attachment() {
+        let registry = crate::registry::TargetRegistry::default();
+        let mut owner = CdpContext::new();
+        owner.registry = registry.clone();
+        let mut observer = CdpContext::new();
+        observer.registry = registry.clone();
+        let page_id = owner.create_page();
+
+        let targets = handle("getTargets", &json!({}), &mut observer, &None)
+            .await
+            .unwrap();
+        assert_eq!(targets["targetInfos"].as_array().unwrap().len(), 1);
+        assert_eq!(targets["targetInfos"][0]["targetId"], json!(page_id));
+
+        let info = handle(
+            "getTargetInfo",
+            &json!({"targetId": page_id}),
+            &mut observer,
+            &None,
+        )
+        .await
+        .expect("getTargetInfo must answer for another connection's page");
+        assert_eq!(info["targetInfo"]["targetId"], json!(page_id));
+
+        let attached = handle(
+            "attachToTarget",
+            &json!({"targetId": page_id, "flatten": true}),
+            &mut observer,
+            &None,
+        )
+        .await
+        .expect("a remote target must be attachable");
+        let session_id = attached["sessionId"].as_str().unwrap();
+        assert_eq!(observer.sessions.get(session_id).map(String::as_str), Some(page_id.as_str()));
+
+        observer.pending_events.clear();
+        handle("setAutoAttach", &json!({"autoAttach": true}), &mut observer, &None)
+            .await
+            .unwrap();
+        assert!(!observer.pending_events.iter()
+            .any(|event| event.method == "Target.attachedToTarget"),
+            "remote pages must not be auto-attached: their events are not routed");
+
+        owner.pending_events.clear();
+        handle("setAutoAttach", &json!({"autoAttach": true}), &mut owner, &None)
+            .await
+            .unwrap();
+        let attached_event = owner.pending_events.iter()
+            .find(|event| event.method == "Target.attachedToTarget")
+            .expect("an owned page must be announced for auto-attach");
+        assert_eq!(attached_event.params["targetInfo"]["targetId"], json!(page_id));
+
+        handle("closeTarget", &json!({"targetId": page_id}), &mut observer, &None)
+            .await
+            .unwrap();
+        assert!(owner.get_page(&page_id).is_some(), "the owner tears down on its next sync");
+        owner.sync_registry();
+        assert!(owner.get_page(&page_id).is_none());
+        assert!(registry.all().is_empty());
     }
 }

@@ -1450,6 +1450,11 @@ async fn do_navigate(
 
     result?;
 
+    // The page now points at a new document: refresh its global target entry
+    // so every connection's Target.getTargets and /json/list see the new url
+    // and title instead of the pre-navigation snapshot.
+    ctx.sync_registry();
+
     Ok(json!({
         "frameId": frame_id,
         "loaderId": loader_id,

@@ -108,3 +108,56 @@ async fn page_websocket_commands_without_a_session_reach_the_named_target() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn page_websocket_attaches_to_a_target_owned_by_a_browser_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    tokio::task::LocalSet::new()
+        .run_until(async move {
+            let server = tokio::task::spawn_local(async move {
+                obscura_cdp::server::start_with_full_serve_options(
+                    port, "127.0.0.1", None, false, None, false, None, true,
+                )
+                .await
+                .unwrap();
+            });
+
+            let browser_endpoint = format!("ws://127.0.0.1:{port}/devtools/browser");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let (mut browser, _) = loop {
+                match connect_async(&browser_endpoint).await {
+                    Ok(connection) => break connection,
+                    Err(error) => {
+                        assert!(tokio::time::Instant::now() < deadline, "server did not start: {error}");
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+            };
+            let targets = command(&mut browser, 1, "Target.getTargets", json!({})).await;
+            let target_id = targets["targetInfos"][0]["targetId"].as_str().unwrap().to_string();
+
+            let page_endpoint = format!("ws://127.0.0.1:{port}/devtools/page/{target_id}");
+            let (mut page, _) = connect_async(&page_endpoint).await.unwrap();
+            command(
+                &mut page,
+                2,
+                "Page.navigate",
+                json!({"url": "data:text/html,<p>shared target</p>"}),
+            )
+            .await;
+
+            let targets = command(&mut browser, 3, "Target.getTargets", json!({})).await;
+            assert_eq!(targets["targetInfos"].as_array().unwrap().len(), 1,
+                "a page websocket must attach to the live target, not create a second one");
+            assert_eq!(targets["targetInfos"][0]["targetId"], json!(target_id));
+            assert_eq!(targets["targetInfos"][0]["url"], json!("data:text/html,<p>shared target</p>"));
+
+            page.close(None).await.unwrap();
+            browser.close(None).await.unwrap();
+            server.abort();
+        })
+        .await;
+}
