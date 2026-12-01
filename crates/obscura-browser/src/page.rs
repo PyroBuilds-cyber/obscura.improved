@@ -9058,7 +9058,7 @@ mod tests {
             globalThis.loads = [];
             const frame = document.createElement('iframe');
             frame.id = 'f';
-            frame.onload = () => loads.push(frame.contentDocument.readyState);
+            frame.onload = event => loads.push([frame.contentDocument.readyState, event instanceof Event]);
             document.body.appendChild(frame);
             const doc = frame.contentDocument;
             doc.open();
@@ -9066,7 +9066,7 @@ mod tests {
             doc.close();
             return [loads.slice(), doc.readyState, doc.body.textContent];
         })()"#).unwrap();
-        assert_eq!(immediate, serde_json::json!([["complete"], "loading", "after close"]),
+        assert_eq!(immediate, serde_json::json!([[["complete", true]], "loading", "after close"]),
             "the initial blank load fires during insertion and open() resets readyState");
         for _ in 0..20 {
             page.run_autonomous_event_loop_turn().await.unwrap();
@@ -9076,8 +9076,8 @@ mod tests {
             const frame = document.getElementById('f');
             const doc = frame.contentDocument;
             return [loads, doc.readyState, doc.getElementById('written').textContent];
-        })()"#).unwrap(), serde_json::json!([["complete", "complete"], "complete", "after close"]),
-            "close() must finish parsing and fire the embedder's load event (#1758)");
+        })()"#).unwrap(), serde_json::json!([[["complete", true], ["complete", true]], "complete", "after close"]),
+            "close() must finish parsing and fire the embedder's load event in its realm (#1758)");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -9092,10 +9092,18 @@ mod tests {
             channel.port1.onmessage = event => events.push(['port', event.data]);
             child.addEventListener('message', event => {
                 events.push(['child-window', event.data, event.ports.length,
-                    event.ports[0] instanceof MessagePort]);
-                if (event.ports[0]) event.ports[0].postMessage('from-child');
+                    event.ports[0] instanceof frame.contentWindow.MessagePort,
+                    event.ports[0] !== channel.port2]);
+                if (event.ports[0]) {
+                    try { event.ports[0].postMessage('from-child'); }
+                    catch (error) { events.push(['child-error', error.name, error.message]); }
+                }
             });
             child.postMessage('to-child', '*', [channel.port2]);
+            let detached = null;
+            try { channel.port2.postMessage('detached'); }
+            catch (error) { detached = error.name; }
+            events.push(['sender', detached]);
             return true;
         })()"#).unwrap();
         for _ in 0..20 {
@@ -9103,8 +9111,9 @@ mod tests {
             page.advance_frames().await;
         }
         assert_eq!(page.evaluate_script("events").unwrap(),
-            serde_json::json!([["child-window", "to-child", 1, true], ["port", "from-child"]]),
-            "a transferred port must arrive in the frame and stay entangled (#1757)");
+            serde_json::json!([["sender", "TypeError"],
+                ["child-window", "to-child", 1, true, true], ["port", "from-child"]]),
+            "a transferred port must arrive in the frame, detach the sender, and stay entangled (#1757)");
     }
 
     #[tokio::test(flavor = "current_thread")]

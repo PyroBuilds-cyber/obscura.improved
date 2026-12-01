@@ -17,7 +17,8 @@ fn navigator_has_no_own_properties_and_builtins_are_named() {
         const nav = navigator;
         const names = ['CustomEvent', 'MouseEvent', 'KeyboardEvent', 'HashChangeEvent',
             'MessageEvent', 'ClipboardEvent', 'SubmitEvent', 'ProgressEvent',
-            'ServiceWorkerContainer'];
+            'ServiceWorkerContainer', 'addEventListener', 'removeEventListener',
+            'dispatchEvent', 'scrollTo', 'postMessage', 'createImageBitmap'];
         const spoofProto = Object.getPrototypeOf(nav);
         return {
             own: Object.getOwnPropertyNames(nav),
@@ -45,7 +46,8 @@ fn navigator_has_no_own_properties_and_builtins_are_named() {
             "protoOwnsBeacon": true,
             "names": ["CustomEvent", "MouseEvent", "KeyboardEvent", "HashChangeEvent",
                 "MessageEvent", "ClipboardEvent", "SubmitEvent", "ProgressEvent",
-                "ServiceWorkerContainer"],
+                "ServiceWorkerContainer", "addEventListener", "removeEventListener",
+                "dispatchEvent", "scrollTo", "postMessage", "createImageBitmap"],
             "beacon": "function",
             "stable": true,
             "ua": true,
@@ -80,17 +82,20 @@ async fn window_post_message_transfers_a_message_port() {
         const channel = new MessageChannel();
         window.addEventListener('message', event => {
             events.push(['window', event.data, event.ports.length,
-                event.ports[0] instanceof MessagePort]);
+                event.ports[0] instanceof MessagePort,
+                event.ports[0] !== channel.port2]);
             if (event.ports[0]) event.ports[0].postMessage('through');
         });
         channel.port1.onmessage = event => {
             events.push(['port', event.data, event.ports.length]);
         };
         window.postMessage('hello', '*', [channel.port2]);
-        let second = null;
+        let second = null, detached = null;
         try { window.postMessage('again', '*', [channel.port2]); }
         catch (error) { second = error.name; }
-        events.push(['after-post', second]);
+        try { channel.port2.postMessage('detached'); }
+        catch (error) { detached = error.name; }
+        events.push(['after-post', second, detached]);
         return true;
     })()"#,
     )
@@ -99,8 +104,8 @@ async fn window_post_message_transfers_a_message_port() {
     assert_eq!(
         rt.evaluate("events").unwrap(),
         json!([
-            ["after-post", "DataCloneError"],
-            ["window", "hello", 1, true],
+            ["after-post", "DataCloneError", "TypeError"],
+            ["window", "hello", 1, true, true],
             ["port", "through", 0]
         ])
     );

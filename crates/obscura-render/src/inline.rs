@@ -2136,7 +2136,7 @@ impl TextEngine {
         // and relays out every line at the real width. For the common case of
         // one span with no hard break, build the line unshaped so the first
         // measure performs the only shaping pass, at the width it needs.
-        let deferred_line = if spans.len() == 1
+        let deferred_line = if !template_hit && spans.len() == 1
             && !spans[0].0.is_empty()
             && !spans[0].0.contains('\n')
         {

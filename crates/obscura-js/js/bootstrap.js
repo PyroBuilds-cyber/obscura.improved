@@ -134,18 +134,18 @@ globalThis.addEventListener = globalThis.addEventListener || function(){};
 // Keep the handler-shaped default for feature detection, but do not cancel the
 // event: a page's own listener must be the only thing that can suppress the
 // console/CDP report of an unhandled rejection (#1655).
-globalThis.onunhandledrejection = function() {};
+globalThis.onunhandledrejection = function onunhandledrejection() {};
 
-globalThis.onerror = function(msg, src, line, col, error) {
+globalThis.onerror = function onerror(msg, src, line, col, error) {
   globalThis.__obscura_errors.push({msg: String(msg), src: String(src||""), line, error: String(error||"")});
 };
-globalThis.addEventListener = function(type, fn, options) {
+globalThis.addEventListener = function addEventListener(type, fn, options) {
   _eventTargetAdd(globalThis, type, fn, options);
 };
-globalThis.removeEventListener = function(type, fn, options) {
+globalThis.removeEventListener = function removeEventListener(type, fn, options) {
   _eventTargetRemove(globalThis, type, fn, options);
 };
-globalThis.dispatchEvent = function(event) {
+globalThis.dispatchEvent = function dispatchEvent(event) {
   return _eventTargetDispatch(globalThis, event, true);
 };
 
@@ -393,7 +393,7 @@ function _decodeDataScriptUrl(url) {
 // A script element executes at most once.  The authoritative flag lives in
 // native per-document state so it survives wrapper churn, fragment parsing,
 // moves, and cloneNode().
-globalThis.__markParserScripts = function(nids) {
+globalThis.__markParserScripts = function __markParserScripts(nids) {
   for (const nid of nids || []) __obscuraCore.ops.op_script_mark_started(+nid, _realmFrameId);
 };
 async function __fetchDynClassicScript(task) {
@@ -1588,29 +1588,41 @@ function _messagePortStateOf(port) {
 }
 function _messagePortStateFor(port) {
   const state = _messagePortStateOf(port);
-  if (!state) throw new TypeError("Illegal invocation");
+  if (!state || state.wrapper !== port) throw new TypeError("Illegal invocation");
   return state;
 }
-// Detaches every port in a postMessage transfer list. The port object itself
-// moves to the receiver; a second transfer of the same port is the same
-// DataCloneError a browser throws.
-function _takeTransferPorts(transfer) {
+// Validates a postMessage transfer list. Ownership does not move here: the
+// caller serializes first, then adopts each state in the receiving realm, so a
+// DataCloneError cannot leave a transferred port neutered.
+function _transferPortStates(transfer) {
   if (transfer === undefined || transfer === null) return [];
   if (!Array.isArray(transfer)) {
     throw new TypeError("Failed to execute 'postMessage': The provided value is not of type 'sequence'.");
   }
-  const ports = [];
+  const entries = [];
   for (const port of transfer) {
     const state = _messagePortStateOf(port);
-    if (!state || state.transferred) {
+    if (!state || state.wrapper !== port) {
       throw new DOMException('The object could not be cloned.', 'DataCloneError');
     }
-    state.transferred = true;
-    state.messageQueue.length = 0;
-    state.messageDeliveryPending = false;
-    ports.push(port);
+    entries.push({ port, state });
   }
-  return ports;
+  return entries;
+}
+// Moves each validated port into the receiving realm: the realm's constructor
+// builds a new wrapper over the same state, the old wrapper stops being the
+// owner, and an entangled peer is rewired to the new wrapper. The sender's
+// handle therefore observes the transfer instead of keeping a live alias.
+function _adoptTransferredPorts(entries, adopt) {
+  const adopted = [];
+  for (const entry of entries) {
+    const port = adopt(entry.state);
+    const peer = entry.state.entangled;
+    const peerState = peer && _messagePortStateOf(peer);
+    if (peerState) peerState.entangled = port;
+    adopted.push(port);
+  }
+  return adopted;
 }
 function _messagePortInstallEventHandler(port, type, callback) {
   const state = _messagePortStateFor(port);
@@ -1657,6 +1669,7 @@ function _messagePortScheduleDelivery(port) {
       source: null,
       ports: entry.ports || [],
     });
+    if (current.wrapper !== port) return;
     _eventTargetDispatch(port, event);
     _messagePortScheduleDelivery(port);
   }, _schedulerPriorityRank["user-visible"] * 2, deliveryGeneration, () => {
@@ -1669,9 +1682,9 @@ function _messagePortScheduleDelivery(port) {
   });
 }
 class MessagePort {
-  constructor(key) {
+  constructor(key, adoptedState) {
     if (key !== _messagePortConstructionKey) throw new TypeError("Illegal constructor");
-    const state = {
+    const state = adoptedState || {
       entangled: null,
       messageQueue: [],
       messageQueueEnabled: false,
@@ -1681,19 +1694,36 @@ class MessagePort {
       onmessageerror: null,
       messageHandlerWrapper: null,
       messageErrorHandlerWrapper: null,
+      wrapper: null,
+      adopt: null,
+      enqueue: null,
+    };
+    // The current wrapper owns the state. A transfer replaces it with the new
+    // realm's wrapper, which is what makes the old handle detached.
+    state.wrapper = this;
+    state.adopt = (targetState) => new MessagePort(_messagePortConstructionKey, targetState);
+    // Deliveries follow the target port's realm, not the caller's. An adopted
+    // port can be posted to from another realm; its peer must enqueue the task
+    // in its own scheduler, with its own generation, or the queue discards it.
+    state.enqueue = (target, data, ports) => {
+      const targetState = _messagePortStateOf(target);
+      if (!targetState || targetState.closed) return;
+      targetState.messageQueue.push({
+        data, ports, generation: _browserPostedTaskGeneration(),
+      });
+      _messagePortScheduleDelivery(target);
     };
     _messagePortState.set(this, state);
     Object.defineProperty(this, _MESSAGE_PORT_STATE_KEY, {
-      value: state, configurable: false, enumerable: false, writable: false,
+      value: state, configurable: true, enumerable: false, writable: false,
     });
   }
   postMessage(message, options) {
-    // Structured serialization happens before inspecting the entanglement.
-    // This preserves the browser-observable DataCloneError on closed ports and
-    // prevents mutations after postMessage from changing the delivered value.
-    // Ports in the transfer list move to the receiver and arrive as event.ports.
+    // Structured serialization happens before transfer, so a clone failure
+    // leaves every port usable. Ports in the transfer list move to the
+    // receiving realm and arrive as event.ports.
     const transfer = options && options.transfer;
-    const ports = _takeTransferPorts(transfer);
+    const transfers = _transferPortStates(transfer);
     let cloned;
     try {
       cloned = globalThis.structuredClone(message,
@@ -1704,13 +1734,12 @@ class MessagePort {
     const state = _messagePortStateFor(this);
     const target = state.entangled;
     const targetState = target && _messagePortStateOf(target);
+    const adopt = targetState && targetState.adopt
+      ? targetState.adopt
+      : (transferred) => globalThis.__obscura_adoptTransferredPort(transferred);
+    const ports = _adoptTransferredPorts(transfers, adopt);
     if (state.closed || !targetState || targetState.closed) return;
-    targetState.messageQueue.push({
-      data: cloned,
-      ports,
-      generation: _browserPostedTaskGeneration(),
-    });
-    _messagePortScheduleDelivery(target);
+    targetState.enqueue(target, cloned, ports);
   }
   start() {
     const state = _messagePortStateFor(this);
@@ -1719,7 +1748,8 @@ class MessagePort {
     _messagePortScheduleDelivery(this);
   }
   close() {
-    const state = _messagePortStateFor(this);
+    const state = _messagePortStateOf(this);
+    if (!state || state.wrapper !== this) return;
     if (state.closed) return;
     state.closed = true;
     state.messageQueue.length = 0;
@@ -3802,7 +3832,7 @@ function _queueDetailsToggle(details, oldOpen) {
   }
 }
 
-globalThis.__obscura_activateSummary = function(target) {
+globalThis.__obscura_activateSummary = function __obscura_activateSummary(target) {
   const summary = target.tagName === 'SUMMARY' ? target : target.closest?.('summary');
   if (!summary || summary.parentElement?.tagName !== 'DETAILS') return false;
   const interactive = target.closest?.(_INTERACTIVE);
@@ -3850,7 +3880,7 @@ function _isActuallyDisabled(el) {
   return false;
 }
 
-globalThis.__obscura_activateLabel = function(label, control, trusted) {
+globalThis.__obscura_activateLabel = function __obscura_activateLabel(label, control, trusted) {
   if (!label || !control || _forwardingLabels.has(label)) return false;
   if (_isActuallyDisabled(control) || typeof control.click !== 'function') return false;
   _forwardingLabels.add(label);
@@ -3860,9 +3890,9 @@ globalThis.__obscura_activateLabel = function(label, control, trusted) {
 };
 // The CDP click path runs its own JS snippet, so it reaches the same rules
 // through these helpers rather than restating the selectors.
-globalThis.__obscura_isDisabled = function(el) { return _isActuallyDisabled(el); };
-globalThis.__obscura_labeledControl = function(label) { return _labeledControl(label); };
-globalThis.__obscura_interactiveHost = function(el) {
+globalThis.__obscura_isDisabled = function __obscura_isDisabled(el) { return _isActuallyDisabled(el); };
+globalThis.__obscura_labeledControl = function __obscura_labeledControl(label) { return _labeledControl(label); };
+globalThis.__obscura_interactiveHost = function __obscura_interactiveHost(el) {
   return el && el.closest ? el.closest(_INTERACTIVE) : null;
 };
 // Frozen so page script can neither replace the helpers to suppress or fake
@@ -7503,7 +7533,11 @@ class Document extends Node {
         try {
           const frame = globalThis.frameElement;
           if (frame && frame.localName === 'iframe' && frame.isConnected) {
-            frame.dispatchEvent(new Event('load'));
+            // Fire the event with the element's realm constructor, not the
+            // child's, so the embedder's handler sees its own Event class.
+            const view = frame.ownerDocument && frame.ownerDocument.defaultView;
+            const EventCtor = view && view.Event ? view.Event : Event;
+            frame.dispatchEvent(new EventCtor('load'));
           }
         } catch (_) {}
       };
@@ -9069,7 +9103,7 @@ function _applyViewportSize(w, h) {
   globalThis.outerHeight = h;
 }
 globalThis.__obscura_apply_viewport = _applyViewportSize;
-globalThis.__obscura_set_screen_override = function(w, h, emulated) {
+globalThis.__obscura_set_screen_override = function __obscura_set_screen_override(w, h, emulated) {
   globalThis.__obscura_screen_emulated = !!emulated;
   if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
     globalThis.__obscura_screen_w = w;
@@ -11904,7 +11938,7 @@ function _queueTreeMutationRecord(target, addedNodes, removedNodes, previousSibl
 }
 // Node-id entry point kept for the native-backed callers (innerHTML,
 // attributes, character data).
-globalThis.__notifyMutation = function(type, target_nid, addedNodes, removedNodes, attributeName, oldValue, attributeNamespace) {
+globalThis.__notifyMutation = function __notifyMutation(type, target_nid, addedNodes, removedNodes, attributeName, oldValue, attributeNamespace) {
   if (!globalThis.__mutationObservers.length) return;
   const target = _wrap(target_nid);
   if (!target) return;
@@ -12578,7 +12612,7 @@ const _eventSetHas = Function.prototype.call.bind(WeakSet.prototype.has);
 const _eventSetDelete = Function.prototype.call.bind(WeakSet.prototype.delete);
 globalThis.__obscura_dispatchDomEvent = _dispatchDomEvent;
 let _hasStickyActivation = false;
-globalThis.__obscura_markTrusted = function(ev) {
+globalThis.__obscura_markTrusted = function __obscura_markTrusted(ev) {
   try {
     if (ev) {
       _eventSetAdd(__obscuraCore.ops.__obscura_eventTrust, ev);
@@ -12601,7 +12635,7 @@ globalThis.__obscura_markTrusted = function(ev) {
 // prototype setter leaves the tracker stale, so the edit is seen as a real
 // user change. When no framework wrapper is present this is identical to a
 // direct assignment.
-globalThis.__obscura_setRangeFromPoint = function(el, x) {
+globalThis.__obscura_setRangeFromPoint = function __obscura_setRangeFromPoint(el, x) {
   if (!el || el.tagName !== 'INPUT' || ((el.getAttribute('type') || 'text').toLowerCase()) !== 'range') return false;
   if (globalThis.__obscura_isDisabled(el)) return false;
   var min = parseFloat(el.getAttribute('min')); if (!isFinite(min)) min = 0;
@@ -12618,7 +12652,7 @@ globalThis.__obscura_setRangeFromPoint = function(el, x) {
   globalThis.__obscura_setFieldValue(el, 'value', String(value));
   return true;
 };
-globalThis.__obscura_setFieldValue = function(el, field, value) {
+globalThis.__obscura_setFieldValue = function __obscura_setFieldValue(el, field, value) {
   try {
     let proto = Object.getPrototypeOf(el);
     let desc;
@@ -12629,7 +12663,7 @@ globalThis.__obscura_setFieldValue = function(el, field, value) {
   } catch (_e) {}
   el[field] = value;
 };
-globalThis.__obscura_setHovered = function(el) {
+globalThis.__obscura_setHovered = function __obscura_setHovered(el) {
   if (typeof __obscuraCore.ops.op_set_hovered === 'function') {
     __obscuraCore.ops.op_set_hovered(el?._nid | 0, 0);
   }
@@ -12652,7 +12686,7 @@ function _emptyFileList() { return _makeFileList([]); }
 // Rust side. Real File objects (backed by the bytes) are created so page code can
 // read them via FileReader or upload them via fetch/FormData, then input+change
 // fire as a genuine selection would (issue #359).
-globalThis.__obscura_setInputFiles = function(el, specs, validateOnly = false) {
+globalThis.__obscura_setInputFiles = function __obscura_setInputFiles(el, specs, validateOnly = false) {
   if (!el || _cache.get(el._nid) !== el || !(el instanceof HTMLInputElement)
       || (el.getAttribute('type') || '').toLowerCase() !== 'file') return false;
   if (validateOnly) return true;
@@ -12719,7 +12753,7 @@ globalThis.BeforeUnloadEvent = class BeforeUnloadEvent extends Event {
     _beforeUnloadValues.set(this, String(value));
   }
 };
-globalThis.__obscura_fireBeforeUnload = function() {
+globalThis.__obscura_fireBeforeUnload = function __obscura_fireBeforeUnload() {
   const event = new Event('beforeunload', { cancelable: true });
   _beforeUnloadValues.set(event, '');
   Object.setPrototypeOf(event, BeforeUnloadEvent.prototype);
@@ -12888,7 +12922,7 @@ globalThis.TouchEvent = class TouchEvent extends UIEvent {
   }
 };
 _markNative(TouchEvent);
-globalThis.__obscura_dispatch_touch = function(type, raw) {
+globalThis.__obscura_dispatch_touch = function __obscura_dispatch_touch(type, raw) {
   raw = Array.isArray(raw) ? raw : [];
   const domType = ({touchStart:'touchstart',touchEnd:'touchend',touchMove:'touchmove',touchCancel:'touchcancel'})[type] || String(type).toLowerCase();
   const active = globalThis.__obscura_touch_points || (globalThis.__obscura_touch_points = new Map());
@@ -17557,7 +17591,7 @@ globalThis.__obscura_frameObjects = Object.create(null);
 // a shadow root is absent from `document.querySelectorAll('iframe')` (the
 // shape a challenge widget uses), while `isConnected` reports it correctly.
 // Treating it as gone would tear down a frame that is still in the page.
-globalThis.__obscura_liveFrameIds = function () {
+globalThis.__obscura_liveFrameIds = function __obscura_liveFrameIds() {
   const live = [];
   for (const id in globalThis.__obscura_frameElements) {
     const element = globalThis.__obscura_frameElements[id];
@@ -17569,7 +17603,7 @@ globalThis.__obscura_liveFrameIds = function () {
 // Drop everything this realm holds for a frame the host has discarded. One
 // place, so a registry added later cannot be missed by the discard path: any
 // surviving reference keeps the frame's context and DOM tree alive.
-globalThis.__obscura_forgetFrame = function (frameId) {
+globalThis.__obscura_forgetFrame = function __obscura_forgetFrame(frameId) {
   _dom('retire_frame', frameId);
   delete globalThis.__obscura_frameElements[frameId];
   delete globalThis.__obscura_frameObjects[frameId];
@@ -17599,13 +17633,31 @@ function _targetOriginAllows(targetOrigin, receiverOrigin, senderOrigin) {
 // A transferred MessagePort waits here, keyed by the token the message carries,
 // from the moment the sender stages it until the receiver builds event.ports.
 // Same-isolate realms share the object; a host round trip would not.
-const _transferredPortMailbox = Object.create(null);
+const _transferredPortMailbox = new Map();
+const _TRANSFERRED_PORT_MAILBOX_LIMIT = 64;
 let _transferPortSerial = 0;
-globalThis.__obscura_stageTransferredPorts = function(tokens, ports) {
+globalThis.__obscura_stageTransferredPorts = function __obscura_stageTransferredPorts(tokens, ports) {
   for (let i = 0; i < tokens.length; i++) {
-    _transferredPortMailbox[tokens[i]] = ports[i];
+    _transferredPortMailbox.set(tokens[i], ports[i]);
+  }
+  // A delivery dropped by targetOrigin cannot tell the sender, so bound the
+  // mailbox instead of retaining stranded ports forever.
+  while (_transferredPortMailbox.size > _TRANSFERRED_PORT_MAILBOX_LIMIT) {
+    _transferredPortMailbox.delete(_transferredPortMailbox.keys().next().value);
   }
 };
+globalThis.__obscura_adoptTransferredPort = function __obscura_adoptTransferredPort(state) {
+  return new MessagePort(_messagePortConstructionKey, state);
+};
+function _takeTransferredPorts(tokens) {
+  const ports = [];
+  for (const token of tokens || []) {
+    const port = _transferredPortMailbox.get(token);
+    _transferredPortMailbox.delete(token);
+    if (port) ports.push(port);
+  }
+  return ports;
+}
 
 function _serializeFrameMessage(data, portTokens) {
   let json;
@@ -17626,6 +17678,9 @@ function _serializeFrameMessage(data, portTokens) {
 function _sendContextMessage(contextId, data, targetOrigin, transfer) {
   const frameId = __obscuraCore.ops.op_frame_relation(contextId, 5, 0, '');
   if (frameId >= 0) return _sendRealmMessage(frameId, data, targetOrigin, transfer);
+  if (transfer && transfer.length) {
+    throw new DOMException('The object could not be cloned.', 'DataCloneError');
+  }
   _serializeFrameMessage(data);
   if (targetOrigin !== undefined && targetOrigin !== null) String(targetOrigin);
 }
@@ -17645,20 +17700,26 @@ function _frameGlobalForTransfer(frameId) {
 }
 
 function _sendRealmMessage(targetFrameId, data, targetOrigin, transfer) {
-  const ports = _takeTransferPorts(transfer);
+  const transfers = _transferPortStates(transfer);
   let tokens = null;
-  if (ports.length) {
-    const target = _frameGlobalForTransfer(targetFrameId);
-    if (!target || typeof target.__obscura_stageTransferredPorts !== 'function') {
-      throw new DOMException('The object could not be cloned.', 'DataCloneError');
-    }
+  if (transfers.length) {
     tokens = [];
-    for (let i = 0; i < ports.length; i++) {
+    for (let i = 0; i < transfers.length; i++) {
       tokens.push(_realmFrameId + ':' + (++_transferPortSerial));
     }
-    target.__obscura_stageTransferredPorts(tokens, ports);
   }
+  // Serialize before touching port ownership; an unclonable value must leave
+  // every transferred port usable.
   const json = _serializeFrameMessage(data, tokens);
+  if (transfers.length) {
+    const target = _frameGlobalForTransfer(targetFrameId);
+    if (!target || typeof target.__obscura_adoptTransferredPort !== 'function') {
+      throw new DOMException('The object could not be cloned.', 'DataCloneError');
+    }
+    const adopted = _adoptTransferredPorts(
+      transfers, state => target.__obscura_adoptTransferredPort(state));
+    target.__obscura_stageTransferredPorts(tokens, adopted);
+  }
   // An unspecified targetOrigin stays permissive (empty string); the receiver
   // enforces a specified one against its own origin in __obscura_deliverMessage.
   const to = (targetOrigin === undefined || targetOrigin === null) ? '' : String(targetOrigin);
@@ -17666,15 +17727,10 @@ function _sendRealmMessage(targetFrameId, data, targetOrigin, transfer) {
   // Top-level self-posts also work in a standalone runtime without a Page to
   // drain cross-realm messages. Serialize only once, before scheduling.
   const origin = _realmOrigin();
-  if (!_targetOriginAllows(targetOrigin, origin, origin)) return;
   const envelope = JSON.parse(json);
   const clone = envelope.v;
-  const localPorts = [];
-  for (const token of envelope.p || []) {
-    const port = _transferredPortMailbox[token];
-    delete _transferredPortMailbox[token];
-    if (port) localPorts.push(port);
-  }
+  const localPorts = _takeTransferredPorts(envelope.p);
+  if (!_targetOriginAllows(targetOrigin, origin, origin)) return;
   setTimeout(() => {
     try {
       _eventTargetDispatch(globalThis, globalThis.__obscura_markTrusted(
@@ -17821,7 +17877,7 @@ function _frameWindowFor(frameId) {
 }
 
 // The host calls this inside the target realm.
-globalThis.__obscura_deliverMessage = function(dataJson, origin, sourceFrameId, targetOrigin, sourceContextId = -1) {
+globalThis.__obscura_deliverMessage = function __obscura_deliverMessage(dataJson, origin, sourceFrameId, targetOrigin, sourceContextId = -1) {
   // Enforce postMessage's targetOrigin against THIS (the receiving) realm's
   // origin, the same check a real browser does at delivery time. A mismatch
   // drops the message silently.
@@ -17831,13 +17887,7 @@ globalThis.__obscura_deliverMessage = function(dataJson, origin, sourceFrameId, 
   try {
     const envelope = JSON.parse(dataJson);
     data = envelope.v;
-    if (Array.isArray(envelope.p)) {
-      for (const token of envelope.p) {
-        const port = _transferredPortMailbox[token];
-        delete _transferredPortMailbox[token];
-        if (port) ports.push(port);
-      }
-    }
+    if (Array.isArray(envelope.p)) ports.push(..._takeTransferredPorts(envelope.p));
   } catch (_) {}
   // Who to reply to: the frame above, or one of the frames below.
   const source = sourceContextId >= 0 ? _windowForContext(sourceContextId)
@@ -18176,7 +18226,7 @@ function _encodePNG(w, h, rgba) {
   return b64;
 }
 
-globalThis.__ariaQuerySelector = function(root, selector) { return null; };
+globalThis.__ariaQuerySelector = function __ariaQuerySelector(root, selector) { return null; };
 globalThis.__ariaQuerySelectorAll = async function*(root, selector) { /* yields nothing */ };
 const _MAX_CANVAS_DIMENSION = 32767;
 const _MAX_CANVAS_PIXELS = 67108864;
@@ -19204,9 +19254,9 @@ function _windowScroll(x, y, relative) {
     } catch (e) {}
   }, 0);
 }
-globalThis.scrollTo = function(x, y) { _windowScroll(x, y, false); };
-globalThis.scrollBy = function(x, y) { _windowScroll(x, y, true); };
-globalThis.scroll = function(x, y) { _windowScroll(x, y, false); };
+globalThis.scrollTo = function scrollTo(x, y) { _windowScroll(x, y, false); };
+globalThis.scrollBy = function scrollBy(x, y) { _windowScroll(x, y, true); };
+globalThis.scroll = function scroll(x, y) { _windowScroll(x, y, false); };
 _markNative(globalThis.scrollTo);
 _markNative(globalThis.scrollBy);
 _markNative(globalThis.scroll);
@@ -19223,20 +19273,20 @@ for (const [name, offset] of [
     get() { const root = _scrollRoot(); return root ? (root[offset] || 0) : 0; },
   });
 }
-globalThis.focus = function() {}; _markNative(globalThis.focus);
-globalThis.blur = function() {}; _markNative(globalThis.blur);
-globalThis.print = function() {}; _markNative(globalThis.print);
-globalThis.alert = function() {}; _markNative(globalThis.alert);
-globalThis.confirm = function() { return false; }; _markNative(globalThis.confirm);
-globalThis.prompt = function() { return null; }; _markNative(globalThis.prompt);
-globalThis.open = function() { return null; }; _markNative(globalThis.open);
-globalThis.close = function() {}; _markNative(globalThis.close);
-globalThis.stop = function() {}; _markNative(globalThis.stop);
+globalThis.focus = function focus() {}; _markNative(globalThis.focus);
+globalThis.blur = function blur() {}; _markNative(globalThis.blur);
+globalThis.print = function print() {}; _markNative(globalThis.print);
+globalThis.alert = function alert() {}; _markNative(globalThis.alert);
+globalThis.confirm = function confirm() { return false; }; _markNative(globalThis.confirm);
+globalThis.prompt = function prompt() { return null; }; _markNative(globalThis.prompt);
+globalThis.open = function open() { return null; }; _markNative(globalThis.open);
+globalThis.close = function close() {}; _markNative(globalThis.close);
+globalThis.stop = function stop() {}; _markNative(globalThis.stop);
 // `window.postMessage` targets this same window. It was a no-op, so a page
 // that posted to itself and waited for the `message` event waited forever.
 // Same realm, so this needs no host round trip; it is queued as a task because
 // postMessage never delivers synchronously.
-globalThis.postMessage = function(data, targetOrigin, transfer) {
+globalThis.postMessage = function postMessage(data, targetOrigin, transfer) {
   _sendRealmMessage(_realmFrameId, data, targetOrigin, transfer);
 };
 _markNative(globalThis.postMessage);
@@ -20573,7 +20623,7 @@ if (typeof Path2D === 'undefined') {
 
 if (typeof ImageBitmap === 'undefined') {
   globalThis.ImageBitmap = class ImageBitmap { constructor(){this.width=0;this.height=0;} close(){} };
-  globalThis.createImageBitmap = function() { return Promise.resolve(new ImageBitmap()); };
+  globalThis.createImageBitmap = function createImageBitmap() { return Promise.resolve(new ImageBitmap()); };
 }
 
 if (typeof Selection === 'undefined') {
@@ -21135,7 +21185,7 @@ if (typeof ShadowRoot !== 'undefined' && !ShadowRoot.prototype.elementFromPoint)
 // on a control inside a web component must reach that control. Author code may
 // replace document.elementFromPoint (existing input tests do), so start there
 // and only descend the host's open shadow tree.
-globalThis.__obscura_hitTarget = function(x, y) {
+globalThis.__obscura_hitTarget = function __obscura_hitTarget(x, y) {
   let target = null;
   try { target = globalThis.document ? globalThis.document.elementFromPoint(x, y) : null; } catch (_e) {}
   for (let depth = 0; target && depth < 32; depth++) {
@@ -21289,7 +21339,7 @@ const _documentMembers = Object.freeze(Object.fromEntries([
   ['setEventHandler', _eventHandlerSet],
 ]));
 
-globalThis.__obscura_init_frames = function() {
+globalThis.__obscura_init_frames = function __obscura_init_frames() {
   // A parser-created <iframe src> never went through the src setter, so
   // nothing had started its load and the frame stayed empty (issue #600).
   // This also runs inside a frame realm, so a frame nested in a frame loads
