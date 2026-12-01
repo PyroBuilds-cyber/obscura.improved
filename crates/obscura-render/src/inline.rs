@@ -847,6 +847,10 @@ pub struct InlineItem {
     buffer: Buffer,
     /// Wrapping used for definite-width layout and final paint.
     layout_wrap: Wrap,
+    /// Width and wrap of the last completed layout. A final pass at the same
+    /// width (the common case after Taffy's last measure) can keep the shaped
+    /// lines instead of re-shaping every text context.
+    last_layout: Option<(Option<u32>, Wrap)>,
     /// Wrapping used only for an intrinsic min-content query. This differs
     /// from `layout_wrap` for `overflow-wrap: break-word`: emergency breaks
     /// are available during reflow but do not reduce min-content.
@@ -958,6 +962,9 @@ impl taffy::tree::LeafMeasure<usize> for &mut TextMeasure<'_> {
                 }
                 item.float_bands = bands;
                 item.measured.clear();
+                // The restored buffer has not been laid out for the new band
+                // set; force the next shape instead of reusing a stale width.
+                item.last_layout = None;
                 if item.float_bands.is_empty() && item.boundary_events.is_empty()
                     && matches!(item.text_indent, Dimension::Px(value) if value == 0.0)
                 {
@@ -2195,6 +2202,7 @@ impl TextEngine {
         self.items.push(InlineItem {
             buffer,
             layout_wrap,
+            last_layout: None,
             min_content_wrap,
             source_buffer,
             float_bands: Vec::new(),
@@ -3665,6 +3673,11 @@ fn shape_with_text_indent(
     width: Option<f32>,
     wrap: Wrap,
 ) {
+    let layout_key = (width.map(f32::to_bits), wrap);
+    if item.float_bands.is_empty() && item.last_layout == Some(layout_key) {
+        return;
+    }
+    item.last_layout = Some(layout_key);
     if let Some(width) = width.filter(|_| !item.float_bands.is_empty()) {
         shape_with_floats(font_system, item, width, wrap);
         return;
