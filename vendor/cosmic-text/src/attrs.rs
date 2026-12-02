@@ -626,6 +626,18 @@ impl AttrsOwned {
         }
     }
 
+    /// Fields that do not affect shaping. Cache hits refresh these on their
+    /// cloned glyphs, so runs that differ only in paint attributes share one
+    /// shaped result instead of growing the cache with color variants.
+    pub(crate) fn shaping_only(&self) -> Self {
+        let mut owned = self.clone();
+        owned.color_opt = None;
+        owned.metadata = 0;
+        owned.cache_key_flags = CacheKeyFlags::empty();
+        owned.metrics_opt = None;
+        owned
+    }
+
     pub fn as_attrs(&self) -> Attrs<'_> {
         Attrs {
             color_opt: self.color_opt,

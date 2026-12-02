@@ -48,6 +48,7 @@ pub struct ShapeRunCache {
     age: u64,
     cache: HashMap<ShapeRunKey, (u64, Vec<ShapeGlyph>, usize)>,
     retained_bytes: usize,
+    digit_checks: HashMap<AttrsOwned, bool>,
 }
 
 impl ShapeRunCache {
@@ -79,6 +80,21 @@ impl ShapeRunCache {
         }
         self.retained_bytes += bytes;
         self.cache.insert(key, (self.age, glyphs, bytes));
+    }
+
+    /// Whether all-digit runs shaped from this attribute set can be composed
+    /// from cached single-glyph advances. `None` means not checked yet.
+    pub(crate) fn digit_check(&self, attrs: &AttrsOwned) -> Option<bool> {
+        self.digit_checks.get(attrs).copied()
+    }
+
+    pub(crate) fn set_digit_check(&mut self, attrs: AttrsOwned, ok: bool) {
+        // The probe is one shaping pass per distinct font/feature set. Keep
+        // the flag table small; a miss just re-verifies.
+        if self.digit_checks.len() >= 16 && !self.digit_checks.contains_key(&attrs) {
+            self.digit_checks.clear();
+        }
+        self.digit_checks.insert(attrs, ok);
     }
 
     /// Remove anything in the cache with an age older than `keep_ages`

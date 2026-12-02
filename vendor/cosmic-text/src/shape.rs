@@ -553,6 +553,123 @@ fn shape_run(
 }
 
 #[cfg(feature = "shape-run-cache")]
+fn refresh_paint(glyphs: &mut [ShapeGlyph], attrs: &crate::Attrs<'_>) {
+    for glyph in glyphs {
+        glyph.color_opt = attrs.color_opt;
+        glyph.metadata = attrs.metadata;
+        glyph.cache_key_flags = attrs.cache_key_flags;
+        glyph.metrics_opt = attrs.metrics_opt.map(|x| x.into());
+    }
+}
+
+/// Shape one ASCII digit on its own and cache the glyph, with run-relative
+/// offsets. Digits are the common varying part of list labels, counters and
+/// ids, so ten cached glyphs replace thousands of unique word runs.
+#[cfg(feature = "shape-run-cache")]
+fn digit_template(
+    font_system: &mut FontSystem,
+    attrs: &crate::AttrsOwned,
+    digit: u8,
+) -> Option<Vec<ShapeGlyph>> {
+    use crate::ShapeRunKey;
+
+    let byte = [b'0' + digit];
+    let text = core::str::from_utf8(&byte).ok()?;
+    let key = ShapeRunKey {
+        text: text.to_string(),
+        default_attrs: attrs.clone(),
+        attrs_spans: Vec::new(),
+    };
+    if let Some(cached) = font_system.shape_run_cache.get(&key) {
+        return Some(cached.clone());
+    }
+    let attrs_ref = attrs.as_attrs();
+    let attrs_list = AttrsList::new(&attrs_ref);
+    let mut glyphs = Vec::new();
+    shape_run(&mut glyphs, font_system, text, &attrs_list, 0, 1, false);
+    if glyphs.is_empty() {
+        return None;
+    }
+    for glyph in &mut glyphs {
+        glyph.start = 0;
+        glyph.end = 1;
+    }
+    font_system.shape_run_cache.insert(key, glyphs.clone());
+    Some(glyphs)
+}
+
+/// Verify once per attribute set that joining cached digit glyphs reproduces
+/// the font's own shaping of a digit sequence. Kerning, contextual alternates
+/// or per-digit fallback differences make the check fail, and those runs keep
+/// the ordinary shaping path.
+#[cfg(feature = "shape-run-cache")]
+fn digit_run_is_context_free(
+    font_system: &mut FontSystem,
+    attrs: &crate::AttrsOwned,
+) -> bool {
+    if let Some(checked) = font_system.shape_run_cache.digit_check(attrs) {
+        return checked;
+    }
+    let probe = "01234567899876543210";
+    let attrs_ref = attrs.as_attrs();
+    let attrs_list = AttrsList::new(&attrs_ref);
+    let mut actual = Vec::new();
+    shape_run(&mut actual, font_system, probe, &attrs_list, 0, probe.len(), false);
+    let mut expected = Vec::new();
+    for (index, byte) in probe.bytes().enumerate() {
+        let Some(mut glyphs) = digit_template(font_system, attrs, byte - b'0') else {
+            font_system.shape_run_cache.set_digit_check(attrs.clone(), false);
+            return false;
+        };
+        for glyph in &mut glyphs {
+            glyph.start = index;
+            glyph.end = index + 1;
+        }
+        expected.extend(glyphs);
+    }
+    let checked = actual.len() == expected.len()
+        && actual.iter().zip(&expected).all(|(actual, expected)| {
+            actual.start == expected.start
+                && actual.end == expected.end
+                && actual.font_id == expected.font_id
+                && actual.glyph_id == expected.glyph_id
+                && actual.x_advance == expected.x_advance
+                && actual.y_advance == expected.y_advance
+                && actual.x_offset == expected.x_offset
+                && actual.y_offset == expected.y_offset
+                && actual.ascent == expected.ascent
+                && actual.descent == expected.descent
+                && actual.font_is_variable == expected.font_is_variable
+        });
+    font_system.shape_run_cache.set_digit_check(attrs.clone(), checked);
+    checked
+}
+
+#[cfg(feature = "shape-run-cache")]
+fn shape_digit_run(
+    font_system: &mut FontSystem,
+    text: &str,
+    attrs: &crate::AttrsOwned,
+) -> Option<Vec<ShapeGlyph>> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if !digit_run_is_context_free(font_system, attrs) {
+        return None;
+    }
+    let mut glyphs = Vec::with_capacity(text.len());
+    for (index, byte) in text.bytes().enumerate() {
+        let mut digit = digit_template(font_system, attrs, byte - b'0')?;
+        for glyph in &mut digit {
+            glyph.start = index;
+            glyph.end = index + 1;
+        }
+        glyphs.extend(digit);
+    }
+    Some(glyphs)
+}
+
+#[cfg(feature = "shape-run-cache")]
 fn shape_run_cached(
     glyphs: &mut Vec<ShapeGlyph>,
     font_system: &mut FontSystem,
@@ -572,38 +689,77 @@ fn shape_run_cached(
         return;
     }
     let run_range = start_run..end_run;
-    let mut key = ShapeRunKey {
-        text: line[run_range.clone()].to_string(),
-        default_attrs: AttrsOwned::new(&attrs_list.defaults()),
-        attrs_spans: Vec::new(),
-    };
+    let run_text = &line[run_range.clone()];
+    let defaults = AttrsOwned::new(&attrs_list.defaults());
+    // One span covering the whole run is the common case for styled rows. It
+    // is stored as the run's default attrs, not as an attrs span, so the key
+    // can drop paint-only fields and digit runs can share one glyph set.
+    let mut uniform = true;
+    let mut uniform_attrs = defaults.clone();
+    let mut saw_span = false;
+    let mut covered_until = start_run;
+    let mut attrs_spans = Vec::new();
     for (attrs_range, attrs) in attrs_list.spans.overlapping(&run_range) {
-        if attrs == &key.default_attrs {
-            // Skip if attrs matches default attrs
+        let start = max(attrs_range.start, start_run);
+        let end = min(attrs_range.end, end_run);
+        if end <= start {
             continue;
         }
-        let start = max(attrs_range.start, start_run).saturating_sub(start_run);
-        let end = min(attrs_range.end, end_run).saturating_sub(start_run);
-        if end > start {
-            if key.attrs_spans.len() == crate::shape_run_cache::MAX_RUN_SPANS {
-                shape_run(glyphs, font_system, line, attrs_list, start_run, end_run, span_rtl);
-                return;
-            }
-            let range = start..end;
-            key.attrs_spans.push((range, attrs.clone()));
+        if start > covered_until {
+            uniform = false;
         }
+        covered_until = covered_until.max(end);
+        if !saw_span {
+            uniform_attrs = attrs.clone();
+            saw_span = true;
+        } else if &uniform_attrs != attrs {
+            uniform = false;
+        }
+        if attrs_spans.len() == crate::shape_run_cache::MAX_RUN_SPANS {
+            uniform = false;
+            break;
+        }
+        attrs_spans.push((start.saturating_sub(start_run)..end.saturating_sub(start_run), attrs.clone()));
     }
+    if covered_until < end_run {
+        uniform = false;
+    }
+    let mut key = ShapeRunKey {
+        text: run_text.to_string(),
+        default_attrs: if uniform { uniform_attrs } else { defaults },
+        attrs_spans: if uniform { Vec::new() } else { attrs_spans },
+    };
     if !key.is_cacheable() {
         shape_run(glyphs, font_system, line, attrs_list, start_run, end_run, span_rtl);
         return;
     }
+    if uniform {
+        key.default_attrs = key.default_attrs.shaping_only();
+        if run_text.len() <= 20 {
+            if let Some(mut digits) = shape_digit_run(font_system, run_text, &key.default_attrs) {
+                let actual_attrs = attrs_list.get_span(start_run);
+                for glyph in &mut digits {
+                    glyph.start += start_run;
+                    glyph.end += start_run;
+                }
+                refresh_paint(&mut digits, &actual_attrs);
+                glyphs.extend(digits);
+                return;
+            }
+        }
+    }
+    let actual_attrs = attrs_list.get_span(start_run);
     if let Some(cache_glyphs) = font_system.shape_run_cache.get(&key) {
-        for mut glyph in cache_glyphs.iter().cloned() {
+        let mut hit = cache_glyphs.clone();
+        for glyph in &mut hit {
             // Adjust glyph start and end to match run position
             glyph.start += start_run;
             glyph.end += start_run;
-            glyphs.push(glyph);
         }
+        if uniform {
+            refresh_paint(&mut hit, &actual_attrs);
+        }
+        glyphs.extend(hit);
         return;
     }
 
@@ -2286,7 +2442,7 @@ impl ShapeLine {
 #[cfg(all(test, feature = "std", feature = "shape-run-cache"))]
 mod shape_run_cache_tests {
     use super::*;
-    use crate::{fontdb, Attrs, Family, FeatureTag, FontFeatures, FontVariations, VariationTag};
+    use crate::{fontdb, Attrs, AttrsOwned, Family, FeatureTag, FontFeatures, FontVariations, VariationTag};
 
     fn system() -> FontSystem {
         let mut db = fontdb::Database::new();
@@ -2385,6 +2541,38 @@ mod shape_run_cache_tests {
             list.add_span(index..index + 1, &Attrs::new().metadata(index + 1));
         }
         assert_eq!(run(&mut system, text, &list, 0, false, true), run(&mut system, text, &list, 0, false, false));
+    }
+
+    #[test]
+    fn shape_run_cache_reuses_shapes_across_paint_only_attrs() {
+        let mut system = system();
+        let family = Family::Name("Noto Sans");
+        for text in ["row 123", "0", "01234567899876543210", "12345"] {
+            let red = AttrsList::new(&Attrs::new().family(family).color(Color::rgb(200, 10, 20)));
+            let expected_red = run(&mut system, text, &red, 0, false, false);
+            assert_eq!(run(&mut system, text, &red, 0, false, true), expected_red,
+                "first cached shape must match fresh shaping for {text:?}");
+            let blue = AttrsList::new(
+                &Attrs::new().family(family).color(Color::rgb(10, 20, 200)).metadata(9),
+            );
+            let expected_blue = run(&mut system, text, &blue, 0, false, false);
+            assert_eq!(run(&mut system, text, &blue, 0, false, true), expected_blue,
+                "a paint-only variant must refresh cached glyph paint for {text:?}");
+        }
+    }
+
+    #[test]
+    fn digit_runs_compose_from_cached_glyphs() {
+        let mut system = system();
+        let attrs = AttrsList::new(&Attrs::new().family(Family::Name("Noto Sans")));
+        for text in ["0", "7", "42", "1234567890", "01234567899876543210"] {
+            let expected = run(&mut system, text, &attrs, 0, false, false);
+            assert_eq!(run(&mut system, text, &attrs, 0, false, true), expected,
+                "composed digit run must match fresh shaping for {text:?}");
+        }
+        let key = AttrsOwned::new(&attrs.defaults());
+        assert_eq!(system.shape_run_cache.digit_check(&key.shaping_only()), Some(true),
+            "the test font's digits must be context-free, or the composed path never runs");
     }
 }
 

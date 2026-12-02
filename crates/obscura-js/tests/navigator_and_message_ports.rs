@@ -122,6 +122,43 @@ async fn window_post_message_transfers_a_message_port() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn port_state_is_private_and_forged_state_is_rejected() {
+    let mut rt = runtime();
+    rt.evaluate(
+        r#"(() => {
+        const channel = new MessageChannel();
+        const fake = {};
+        fake[Symbol.for('obscura.messagePortState')] = {
+            entangled: null, messageQueue: [], messageQueueEnabled: false,
+            messageDeliveryPending: false, closed: false, onmessage: null,
+            onmessageerror: null, messageHandlerWrapper: null,
+            messageErrorHandlerWrapper: null, wrapper: fake, adopt: null,
+            enqueue: null, deliveryToken: 0,
+        };
+        let forgedTransfer = null;
+        try { window.postMessage('x', '*', [fake]); }
+        catch (error) { forgedTransfer = error.name; }
+        globalThis.probe = {
+            symbols: Object.getOwnPropertySymbols(channel.port1).length,
+            ownNames: Object.getOwnPropertyNames(channel.port1).length,
+            forgedTransfer,
+        };
+        return true;
+    })()"#,
+    )
+    .unwrap();
+    rt.run_event_loop().await.unwrap();
+    assert_eq!(
+        rt.evaluate("probe").unwrap(),
+        json!({
+            "symbols": 0,
+            "ownNames": 0,
+            "forgedTransfer": "DataCloneError",
+        })
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn queued_port_messages_move_with_the_transferred_port() {
     let mut rt = runtime();
     rt.evaluate(
