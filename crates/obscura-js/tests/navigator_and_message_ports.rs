@@ -144,6 +144,8 @@ async fn port_state_is_private_and_forged_state_is_rejected() {
             symbols: Object.getOwnPropertySymbols(channel.port1).length,
             ownNames: Object.getOwnPropertyNames(channel.port1).length,
             forgedTransfer, forgedAdopt,
+            deno: typeof Deno,
+            core: typeof globalThis.__obscuraCore,
         };
         return true;
     })()"#,
@@ -157,6 +159,8 @@ async fn port_state_is_private_and_forged_state_is_rejected() {
             "ownNames": 0,
             "forgedTransfer": "DataCloneError",
             "forgedAdopt": "TypeError",
+            "deno": "undefined",
+            "core": "undefined",
         })
     );
 }
