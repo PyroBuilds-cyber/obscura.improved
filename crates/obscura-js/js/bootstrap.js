@@ -29,7 +29,7 @@ const __obscuraCore = globalThis.Deno.core;
     '__obscura_viewport_w', '__obscura_viewport_h',
     '__obscura_frameId', '__obscura_parentFrameId', '__obscura_frameWindows',
     '__obscura_frameObjects', '__obscura_frameElements', '__obscura_deliverMessage',
-    '__obscura_liveFrameIds', '__obscura_forgetFrame', '__obscura_port_state_maps',
+    '__obscura_liveFrameIds', '__obscura_forgetFrame',
     '__obscuraHistory',
     '__obscura_registerLinkedStylesheet', '__obscura_activateLabel',
     '__obscura_isDisabled', '__obscura_labeledControl', '__obscura_interactiveHost',
@@ -1575,33 +1575,21 @@ Object.defineProperty(globalThis, "scheduler", {
 // Keep stopped-port messages queued, clone payloads synchronously, and deliver
 // one message per task so every delivery gets its own microtask checkpoint.
 const _messagePortConstructionKey = {};
-// State lives in WeakMaps only, never on the wrapper. Same-isolate realms join
-// one registry through `top` so a parent-created port passed to a frame's own
-// postMessage, and a frame-created port passed to its parent, remain resolvable.
-const _ownMessagePortState = new WeakMap();
-let _messagePortStates = [_ownMessagePortState];
-Object.defineProperty(globalThis, '__obscura_port_state_maps', {
-  value: _messagePortStates, writable: false, enumerable: false, configurable: false,
-});
-function _joinTopPortStates() {
-  try {
-    const top = globalThis.top;
-    if (!top || top === globalThis) return;
-    const shared = top.__obscura_port_state_maps;
-    if (!Array.isArray(shared) || shared === _messagePortStates) return;
-    for (const map of _messagePortStates) {
-      if (!shared.includes(map)) shared.push(map);
-    }
-    _messagePortStates = shared;
-  } catch (_) {}
+// State lives in one host-owned WeakMap shared by every realm of this page,
+// never on a wrapper or a page-readable global. A port passed across realms
+// stays resolvable while page code has no way to enumerate or mutate the map.
+// The op is unavailable while the startup snapshot is built, so create it on
+// first use rather than at bootstrap top level.
+let _messagePortState = null;
+function _portStateMap() {
+  if (!_messagePortState) {
+    _messagePortState = __obscuraCore.ops.op_shared_port_state_map();
+  }
+  return _messagePortState;
 }
 function _messagePortStateOf(port) {
   if (port === null || (typeof port !== 'object' && typeof port !== 'function')) return undefined;
-  for (const map of _messagePortStates) {
-    const state = map.get(port);
-    if (state) return state;
-  }
-  return undefined;
+  return _portStateMap().get(port);
 }
 function _messagePortStateFor(port) {
   const state = _messagePortStateOf(port);
@@ -1739,8 +1727,7 @@ class MessagePort {
       });
       _messagePortScheduleDelivery(target);
     };
-    _joinTopPortStates();
-    _ownMessagePortState.set(this, state);
+    _portStateMap().set(this, state);
     if (adoptedListeners) _eventTargetListeners.set(this, adoptedListeners);
     if (adoptedState) {
       // Messages queued before the transfer belong to the new wrapper. Reset
@@ -17685,7 +17672,6 @@ function _newTransferToken() {
   return _realmFrameId + ':' + random;
 }
 globalThis.__obscura_stageTransferredPorts = function __obscura_stageTransferredPorts(tokens, ports) {
-  _joinTopPortStates();
   for (let i = 0; i < tokens.length; i++) {
     // Only a real port wrapper can enter event.ports, so a page cannot use a
     // guessed token to stage an arbitrary object in place of the transfer.
@@ -17698,7 +17684,6 @@ globalThis.__obscura_stageTransferredPorts = function __obscura_stageTransferred
   }
 };
 function _adoptTransferredPortWithKey(state, listeners) {
-  _joinTopPortStates();
   // The state must already own its wrapper. A page-built state is not in any
   // state map and is rejected, so the bridge cannot mint a usable port.
   if (!state || _messagePortStateOf(state.wrapper) !== state) {

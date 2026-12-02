@@ -585,6 +585,10 @@ pub struct ObscuraState {
     /// Total URL and HTML bytes held by `pending_frames`.
     pub pending_frame_bytes: usize,
     pub frame_id_counter: u32,
+    /// One WeakMap shared by every realm of this page. MessagePort state is
+    /// stored only here, so it never appears on a wrapper or a page-readable
+    /// global, while a port passed across realms remains resolvable.
+    pub port_state_map: Rc<RefCell<Option<v8::Global<v8::Object>>>>,
     /// Which frame this state belongs to; 0 is the page's own realm.
     pub frame_id: u32,
     /// Which frame is the parent browsing context; 0 is the page's own realm.
@@ -816,6 +820,7 @@ impl ObscuraState {
         self.csp = parent.csp.clone();
         self.intercept_enabled = parent.intercept_enabled;
         self.page_in_flight = parent.page_in_flight.clone();
+        self.port_state_map = parent.port_state_map.clone();
         #[cfg(feature = "stealth")]
         {
             self.stealth_client = parent.stealth_client.clone();
@@ -877,6 +882,7 @@ impl ObscuraState {
             pending_frames: Vec::new(),
             pending_frame_bytes: 0,
             frame_id_counter: 0,
+            port_state_map: Rc::new(RefCell::new(None)),
             frame_id: 0,
             parent_frame_id: 0,
             pending_frame_messages: Vec::new(),
@@ -7766,6 +7772,39 @@ async fn op_sleep(state: Rc<RefCell<OpState>>, #[number] millis: u64, frame_id: 
 const MAX_PENDING_FRAME_DOCUMENTS: usize = 64;
 const MAX_PENDING_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
+// Returns the page's single MessagePort state WeakMap, creating it in the
+// first realm that asks. Every realm receives the same host-owned object, so
+// cross-realm transfers resolve without a symbol or a page-visible registry.
+#[op2]
+fn op_shared_port_state_map<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    state: &OpState,
+) -> v8::Local<'s, v8::Value> {
+    let page = state.borrow::<SharedState>().clone();
+    let existing = {
+        let page = page.borrow();
+        let slot = page.port_state_map.borrow();
+        slot.as_ref().map(|global| v8::Local::new(scope, global))
+    };
+    if let Some(map) = existing {
+        return map.into();
+    }
+    let Some(source) = v8::String::new(scope, "new WeakMap()") else {
+        return v8::undefined(scope).into();
+    };
+    let Some(script) = v8::Script::compile(scope, source, None) else {
+        return v8::undefined(scope).into();
+    };
+    let Some(value) = script.run(scope) else {
+        return v8::undefined(scope).into();
+    };
+    let Some(object) = value.to_object(scope) else {
+        return v8::undefined(scope).into();
+    };
+    *page.borrow().port_state_map.borrow_mut() = Some(v8::Global::new(scope, object));
+    value
+}
+
 // Hands a fetched frame document to the host and returns the id the frame will
 // have. The realm itself is built later, by whoever owns the runtime. A zero
 // id means the bounded native queue refused the document.
@@ -9341,6 +9380,7 @@ pub fn build_extension() -> Extension {
         op_frame_document_ready(),
         op_initial_frame(),
         op_connect_frame(),
+        op_shared_port_state_map(),
         op_frame_context(),
         op_frame_relation(),
         op_frame_name(),
