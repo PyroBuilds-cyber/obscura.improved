@@ -610,11 +610,23 @@ fn digit_run_is_context_free(
     if let Some(checked) = font_system.shape_run_cache.digit_check(attrs) {
         return checked;
     }
-    let probe = "01234567899876543210";
+    // Every three-digit context, so kerning or a contextual alternate on any
+    // digit pair or triple fails the check instead of silently composing wrong
+    // advances. 3,000 bytes stays a single run.
+    let mut probe = String::with_capacity(3_000);
+    for a in 0..10u8 {
+        for b in 0..10u8 {
+            for c in 0..10u8 {
+                probe.push((b'0' + a) as char);
+                probe.push((b'0' + b) as char);
+                probe.push((b'0' + c) as char);
+            }
+        }
+    }
     let attrs_ref = attrs.as_attrs();
     let attrs_list = AttrsList::new(&attrs_ref);
     let mut actual = Vec::new();
-    shape_run(&mut actual, font_system, probe, &attrs_list, 0, probe.len(), false);
+    shape_run(&mut actual, font_system, &probe, &attrs_list, 0, probe.len(), false);
     let mut expected = Vec::new();
     for (index, byte) in probe.bytes().enumerate() {
         let Some(mut glyphs) = digit_template(font_system, attrs, byte - b'0') else {
@@ -716,8 +728,10 @@ fn shape_run_cached(
             uniform = false;
         }
         if attrs_spans.len() == crate::shape_run_cache::MAX_RUN_SPANS {
-            uniform = false;
-            break;
+            // Too many spans for a cache key; shape directly so the omitted
+            // attributes can never be served by a different run's hit.
+            shape_run(glyphs, font_system, line, attrs_list, start_run, end_run, span_rtl);
+            return;
         }
         attrs_spans.push((start.saturating_sub(start_run)..end.saturating_sub(start_run), attrs.clone()));
     }

@@ -9117,6 +9117,52 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn fetched_frame_transfers_a_port_to_its_parent_and_receives_a_reply() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = socket.read(&mut request);
+            let body = r#"<!doctype html><body><script>
+                try {
+                    const channel = new MessageChannel();
+                    channel.port1.onmessage = event =>
+                        parent.postMessage('reply:' + event.data, '*');
+                    parent.postMessage('hello', '*', [channel.port2]);
+                } catch (error) {
+                    parent.postMessage('error:' + error.name + ':' + error.message, '*');
+                }
+            </script></body>"#;
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let mut page = import_map_test_page("frame-port-fetched", &base, "<body></body>");
+        page.evaluate_script(&format!(r#"(() => {{
+            globalThis.events = [];
+            addEventListener('message', event => {{
+                events.push(['parent', event.data, event.ports.length]);
+                if (event.ports[0]) event.ports[0].postMessage('ping');
+            }});
+            const frame = document.createElement('iframe');
+            frame.src = {child_url};
+            document.body.appendChild(frame);
+            return true;
+        }})()"#, child_url = serde_json::to_string(&format!("{base}/child")).unwrap())).unwrap();
+        for _ in 0..30 {
+            page.advance_frames().await;
+            if let Some(js) = page.js.as_mut() {
+                js.run_event_loop_bounded(20).await.unwrap();
+            }
+            let events = page.evaluate_script("globalThis.events || []").unwrap();
+            if events.as_array().is_some_and(|events| events.len() >= 2) { break; }
+        }
+        assert_eq!(page.evaluate_script("globalThis.events || []").unwrap(),
+            serde_json::json!([["parent", "hello", 1], ["parent", "reply:ping", 0]]),
+            "a fetched frame must transfer a port to its parent and receive a reply (#1757)");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn parser_blank_iframe_load_runs_after_parent_initialization_scripts() {
         let mut page = import_map_test_page("parser-frame-order", "https://parent.test", "<body></body>");
         page.set_preload_scripts(vec!["globalThis.preloadMarker = 'ready';".into()]);

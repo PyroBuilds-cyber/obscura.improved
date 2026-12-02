@@ -135,13 +135,15 @@ async fn port_state_is_private_and_forged_state_is_rejected() {
             messageErrorHandlerWrapper: null, wrapper: fake, adopt: null,
             enqueue: null, deliveryToken: 0,
         };
-        let forgedTransfer = null;
+        let forgedTransfer = null, forgedAdopt = null;
         try { window.postMessage('x', '*', [fake]); }
         catch (error) { forgedTransfer = error.name; }
+        try { globalThis.__obscura_adoptTransferredPort({}, null); }
+        catch (error) { forgedAdopt = error.name; }
         globalThis.probe = {
             symbols: Object.getOwnPropertySymbols(channel.port1).length,
             ownNames: Object.getOwnPropertyNames(channel.port1).length,
-            forgedTransfer,
+            forgedTransfer, forgedAdopt,
         };
         return true;
     })()"#,
@@ -154,6 +156,7 @@ async fn port_state_is_private_and_forged_state_is_rejected() {
             "symbols": 0,
             "ownNames": 0,
             "forgedTransfer": "DataCloneError",
+            "forgedAdopt": "TypeError",
         })
     );
 }
