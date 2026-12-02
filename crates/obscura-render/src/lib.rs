@@ -2520,7 +2520,16 @@ fn initialize_grid_calc_contexts(
 }
 
 pub(crate) fn new_taffy_tree<NodeContext>() -> TaffyTree<NodeContext> {
-    let mut tree = TaffyTree::new();
+    new_taffy_tree_with_capacity(16)
+}
+
+/// Build a Taffy tree sized for a known node count. Taffy's default capacity
+/// is 16 nodes, so a large document reallocates its node, child and parent
+/// storage a dozen times while the tree is built.
+pub(crate) fn new_taffy_tree_with_capacity<NodeContext>(
+    capacity: usize,
+) -> TaffyTree<NodeContext> {
+    let mut tree = TaffyTree::with_capacity(capacity);
     // Every opaque handle is backed by an Arc retained in the LayoutStyle
     // map/input tree, which outlives all computations on `tree`.
     tree.set_calc_resolver(crate::style::resolve_grid_calc);

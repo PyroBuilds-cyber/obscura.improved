@@ -2587,7 +2587,12 @@ impl TextEngine {
     /// Provenance is a sidecar rather than glyph metadata, so changing DOM
     /// owners never creates a font-shaping boundary or disables ligatures.
     pub(crate) fn inline_owner_line_fragments(&self) -> Vec<InlineOwnerLineFragment> {
+        // Fragments are keyed by owner, item and line. A linear search of the
+        // output for an existing fragment is quadratic in the number of shaped
+        // lines, which dominates large documents: 27k shaped rows spent ~140 ms
+        // rescanning the output to discover every fragment was new.
         let mut out: Vec<InlineOwnerLineFragment> = Vec::new();
+        let mut existing: HashMap<(NodeId, usize, usize), usize> = HashMap::new();
         for (item_index, item) in self.items.iter().enumerate() {
             let Some(source) = item.owner_text.as_deref() else {
                 continue;
@@ -2640,16 +2645,14 @@ impl TextEngine {
                     let x = item.origin.0 + first_line_offset + alignment_shift + raw_left;
                     let width = (raw_right - raw_left).max(0.0);
                     let baseline_y = item.origin.1 + run.line_y - owner.vertical_shift;
-                    if let Some(existing) = out.iter_mut().find(|fragment| {
-                        fragment.owner == owner.owner
-                            && fragment.item_index == item_index
-                            && fragment.line_index == line_index
-                    }) {
-                        let left = existing.x.min(x);
-                        let right = (existing.x + existing.width).max(x + width);
-                        existing.x = left;
-                        existing.width = (right - left).max(0.0);
+                    if let Some(&index) = existing.get(&(owner.owner, item_index, line_index)) {
+                        let fragment = &mut out[index];
+                        let left = fragment.x.min(x);
+                        let right = (fragment.x + fragment.width).max(x + width);
+                        fragment.x = left;
+                        fragment.width = (right - left).max(0.0);
                     } else {
+                        existing.insert((owner.owner, item_index, line_index), out.len());
                         out.push(InlineOwnerLineFragment {
                             owner: owner.owner,
                             item_index,

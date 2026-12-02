@@ -3344,6 +3344,38 @@ fn resolve_css_counters(tree: &DomTree, styles: &mut HashMap<NodeId, crate::Layo
         created
     }
 
+    // Counter resolution walks the document twice and rewrites the generated
+    // content of every pseudo element. A document with no counter declaration
+    // and no counter reference renders exactly what the cascade already
+    // installed (`content: counter()` with no scope renders 0 there too), so
+    // skip the walk. On a 54k-element document it costs ~45 ms.
+    let uses_counters = styles.values().any(|style| {
+        !style.counter_reset.is_empty()
+            || !style.counter_increment.is_empty()
+            || !style.counter_set.is_empty()
+            || [
+                &style.before_pseudo,
+                &style.after_pseudo,
+                &style.placeholder_pseudo,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|pseudo| {
+                pseudo.generated_content.as_deref().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        matches!(
+                            item,
+                            crate::GeneratedContentItem::Counter { .. }
+                                | crate::GeneratedContentItem::Counters { .. }
+                        )
+                    })
+                })
+            })
+    });
+    if !uses_counters {
+        return;
+    }
+
     let mut counters = CssCounterState::default();
     let root_scopes = walk(tree, tree.document(), styles, &mut counters);
     counters.pop_created(&root_scopes);
@@ -5460,6 +5492,7 @@ fn layout_dom_once(
     );
     resolve_css_counters(tree, &mut styles);
     let cascade_time = t1.elapsed();
+    let setup_started = std::time::Instant::now();
     let mut phase = std::time::Instant::now();
     let (signature, query_stats) = evaluator.map_or_else(
         || (None, crate::css::ContainerQueryStats::default()),
@@ -5491,12 +5524,13 @@ fn layout_dom_once(
 
     // The leaf context is the index of a cosmic-text inline formatting
     // context in `engine`; leaves without text carry no context.
-    let mut taffy_tree: TaffyTree<usize> = crate::new_taffy_tree();
-    let mut id_map: HashMap<taffy::NodeId, NodeId> = HashMap::new();
+    let mut taffy_tree: TaffyTree<usize> = crate::new_taffy_tree_with_capacity(styles.len());
+    let mut id_map: HashMap<taffy::NodeId, NodeId> = HashMap::with_capacity(styles.len());
     let mut words: HashMap<taffy::NodeId, (NodeId, String)> = HashMap::new();
     let mut engine =
         crate::inline::TextEngine::new_with_web_fonts_and_emoji(fonts, needs_emoji_font);
     let mut ifc_items = IfcRegistry::default();
+    let setup_time = setup_started.elapsed();
 
     // The document node itself is not an element; lay out from the first
     // element descendant (the <html> root).
@@ -5677,7 +5711,8 @@ fn layout_dom_once(
         // sufficient: under an auto-height containing block it computes to
         // auto and must never become a post-layout percentage basis.
         let mut definite_height_nodes = HashSet::new();
-        let mut queue = vec![(root_id, root_inh)];
+        let mut queue = Vec::with_capacity(tree.element_count());
+        queue.push((root_id, root_inh));
         while let Some((id, mut inh)) = queue.pop() {
             // Default the child containing-block width to this element's own
             // (updated to its content width inside the block below).
@@ -7961,7 +7996,8 @@ fn layout_dom_once(
     }
     sync_positioned_pseudo_percentage_padding(&rects, &mut styles);
 
-    let mut clip_rects = HashMap::new();
+    let clip_started = std::time::Instant::now();
+    let mut clip_rects = HashMap::with_capacity(node_capacity);
     let mut translates = HashMap::new();
     let mut transforms = HashMap::new();
     if let Some(root_id) = root {
@@ -7985,6 +8021,8 @@ fn layout_dom_once(
             viewport,
         );
     }
+
+    let clip_time = clip_started.elapsed();
 
     // Pin each shaped inline context to its final content-box origin/width now
     // that layout is done, so paint draws the same line breaks it was sized for.
@@ -8076,6 +8114,7 @@ fn layout_dom_once(
         }
     }
 
+    let synth_started = std::time::Instant::now();
     // Pure-text IFC descendants do not own Taffy nodes. Once their shared
     // buffer has its final line breaks, derive their real continuations from
     // shaping provenance and install those fragments as canonical DOM geometry.
@@ -8135,6 +8174,8 @@ fn layout_dom_once(
         }
     }
 
+    let synth_time = synth_started.elapsed();
+
     let generated_boxes = ifc_items
         .generated
         .iter()
@@ -8150,14 +8191,18 @@ fn layout_dom_once(
 
     if std::env::var_os("OBSCURA_RENDER_TIMING").is_some() {
         eprintln!(
-            "[timing] layout_phases styled={} inherit={:?} prep={:?} build={:?} first_taffy={:?} taffy_repairs={:?} rects={:?} total={:?}",
+            "[timing] layout_phases styled={} cascade={:?} setup={:?} inherit={:?} prep={:?} build={:?} first_taffy={:?} taffy_repairs={:?} rects={:?} clip={:?} synth={:?} total={:?}",
             styles.len(),
+            cascade_time,
+            setup_time,
             inherit_time,
             prep_time,
             build_time,
             first_layout_time,
             taffy_time,
             rects_time,
+            clip_time,
+            synth_time,
             t1.elapsed(),
         );
     }
