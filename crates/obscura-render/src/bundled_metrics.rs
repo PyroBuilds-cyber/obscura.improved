@@ -131,6 +131,34 @@ pub(crate) fn bundled_family_for_css_token(token: &str) -> Option<&'static str> 
     None
 }
 
+#[cfg(all(test, feature = "paint"))]
+mod paint_tests {
+    use super::*;
+
+    fn header(bytes: &[u8]) -> FaceMetrics {
+        let face = cosmic_text::ttf_parser::Face::parse(bytes, 0).unwrap();
+        FaceMetrics {
+            ascent: face.ascender().max(0) as f32,
+            descent: -(face.descender().min(0) as f32),
+            line_gap: face.line_gap().max(0) as f32,
+            units_per_em: face.units_per_em() as f32,
+        }
+    }
+
+    #[test]
+    fn table_matches_the_embedded_face_headers() {
+        let faces = [
+            (FAMILY, include_bytes!("../assets/liberation-sans.ttf") as &[u8]),
+            (SERIF_FAMILY, include_bytes!("../assets/liberation-serif.ttf")),
+            (MONO_FAMILY, include_bytes!("../assets/liberation-mono.ttf")),
+            (SYSTEM_FAMILY, include_bytes!("../assets/dejavu-sans.ttf")),
+        ];
+        for (family, bytes) in faces {
+            assert_eq!(bundled_face_metrics(family), header(bytes), "{family}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
