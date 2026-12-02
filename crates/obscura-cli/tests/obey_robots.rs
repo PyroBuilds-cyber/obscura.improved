@@ -123,7 +123,12 @@ fn obey_robots_reaches_scrape_worker_and_blocks_target_request() {
         &url,
     ]);
 
-    assert!(output.status.success(), "scrape reports per-URL errors as JSON");
+    assert!(
+        output.status.success(),
+        "scrape reports per-URL errors as JSON; status {:?}, stderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Blocked by robots.txt"), "stdout: {stdout}");
     assert_eq!(server.paths(), vec!["/robots.txt"]);
