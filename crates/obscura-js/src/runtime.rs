@@ -881,6 +881,18 @@ impl ObscuraJsRuntime {
         if !ops.is_object() {
             return None;
         }
+        // Create the page's MessagePort state map in the main context before a
+        // frame can exist, so its lifetime never depends on a frame realm that
+        // may be removed later. Bootstrap reuses this object in every realm.
+        if let Some(map_key) = v8::String::new(scope, "op_shared_port_state_map") {
+            if let Some(map_fn) = ops
+                .to_object(scope)
+                .and_then(|ops| ops.get(scope, map_key.into()))
+                .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+            {
+                let _ = map_fn.call(scope, v8::undefined(scope).into(), &[]);
+            }
+        }
         let ops = v8::Global::new(scope, ops);
         global.delete(scope, handoff_key.into());
         global.delete(scope, deno_key.into());

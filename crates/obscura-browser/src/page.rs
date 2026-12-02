@@ -9940,6 +9940,20 @@ mod tests {
         page.settle(1_000).await;
         assert_eq!(page.frames.len(), 1, "no frame to remove");
 
+        // A port first created inside the frame must not tie the page's shared
+        // state map to that frame's context: removing the frame leaves the map
+        // usable from the parent.
+        let child_port = page
+            .js
+            .as_mut()
+            .unwrap()
+            .evaluate(
+                "(() => { const frame = document.querySelector('iframe');\
+                 return frame.contentWindow.eval('(() => { const channel = new MessageChannel(); channel.port1.postMessage(1); return 1; })()'); })()",
+            )
+            .unwrap();
+        assert_eq!(child_port.as_f64(), Some(1.0), "the frame could not create a port");
+
         page.js
             .as_mut()
             .unwrap()
@@ -9963,6 +9977,16 @@ mod tests {
             Some(0.0),
             "a reference to the discarded frame survived, so its context cannot be collected"
         );
+        let after = page
+            .js
+            .as_mut()
+            .unwrap()
+            .evaluate(
+                "(() => { const channel = new MessageChannel();\
+                 window.postMessage('after', '*', [channel.port2]); return 1; })()",
+            )
+            .unwrap();
+        assert_eq!(after.as_f64(), Some(1.0), "ports stopped working after the frame was removed");
     }
 
     #[tokio::test(flavor = "current_thread")]
