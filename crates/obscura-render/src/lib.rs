@@ -292,6 +292,23 @@ pub mod inline {
         TextEngine::new().selected_line_height(style)
     }
 
+    /// Grid-fitted ascent and descent for `style`'s font. The bundled faces are
+    /// only linked for paint, so the layout-only build uses the same default
+    /// face proportions (1854/443 per 2048 units) instead of reading them from
+    /// the font file.
+    pub(crate) fn style_font_box(style: &crate::LayoutStyle) -> (f32, f32) {
+        let scale = style.font_size.unwrap_or(16.0) / 2048.0;
+        ((1854.0 * scale).round(), (443.0 * scale).round())
+    }
+
+    /// Space the parent font's strut reserves below the baseline in a mixed
+    /// text/atomic line; mirrors the painted implementation.
+    pub(crate) fn strut_descent(style: &crate::LayoutStyle) -> f32 {
+        let (ascent, descent) = style_font_box(style);
+        let line_height = used_line_height(style).max(ascent + descent);
+        ((line_height - ascent - descent).max(0.0) / 2.0 + descent).max(0.0)
+    }
+
     pub(crate) fn is_replaced(local: &str) -> bool {
         matches!(
             local,
