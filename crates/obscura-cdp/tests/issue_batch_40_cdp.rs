@@ -1,10 +1,7 @@
 //! Regressions for the 40-issue batch: NodeList subtype (#1539),
 //! throwOnSideEffect (#1666), Profiler errors (#1527) and the /json/protocol
-//! domain list (#1664).
-
-// The touch-event coverage in this file dispatches input into a rendered page
-// and asserts the hit-test result, so it needs the render feature.
-#![cfg(feature = "render")]
+//! domain list (#1664), plus render-dependent input coverage (touch, range,
+//! dialog and hit testing).
 
 use std::time::Duration;
 
@@ -43,30 +40,39 @@ async fn evaluate(ws: &mut Ws, id: u64, expression: &str, session: &str,
     call(ws, id, "Runtime.evaluate", params, Some(session)).await
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn issue_batch_40_cdp_regressions() {
+/// Start the CDP server on a free port, connect a browser-level socket and
+/// create one about:blank target with its session id.
+///
+/// Must run inside a `LocalSet`: the server is spawned as a local task and
+/// lives until the caller's `run_until` future completes.
+async fn start_server() -> (Ws, u16, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    tokio::task::LocalSet::new().run_until(async {
-        tokio::task::spawn_local(async move {
-            obscura_cdp::server::start_with_host_and_security(
-                port, "127.0.0.1", None, false, None, false, None).await.unwrap();
-        });
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let (mut ws, _) = loop {
-            match connect_async(format!("ws://127.0.0.1:{port}/devtools/browser")).await {
-                Ok(connection) => break connection,
-                Err(error) => {
-                    assert!(tokio::time::Instant::now() < deadline, "server did not start: {error}");
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
+    tokio::task::spawn_local(async move {
+        obscura_cdp::server::start_with_host_and_security(
+            port, "127.0.0.1", None, false, None, false, None).await.unwrap();
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (mut ws, _) = loop {
+        match connect_async(format!("ws://127.0.0.1:{port}/devtools/browser")).await {
+            Ok(connection) => break connection,
+            Err(error) => {
+                assert!(tokio::time::Instant::now() < deadline, "server did not start: {error}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        };
+        }
+    };
+    let created = call(&mut ws, 1, "Target.createTarget", json!({"url":"about:blank"}), None).await;
+    let target = created["result"]["targetId"].as_str().unwrap();
+    let session = format!("{target}-session");
+    (ws, port, session)
+}
 
-        let created = call(&mut ws, 1, "Target.createTarget", json!({"url":"about:blank"}), None).await;
-        let target = created["result"]["targetId"].as_str().unwrap();
-        let session = format!("{target}-session");
+#[tokio::test(flavor = "current_thread")]
+async fn issue_batch_40_cdp_regressions() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (mut ws, port, session) = start_server().await;
 
         let list = evaluate(&mut ws, 2,
             "document.body.innerHTML='<a>one</a><a>two</a>'; document.querySelectorAll('a')",
@@ -104,6 +110,17 @@ async fn issue_batch_40_cdp_regressions() {
         let response = String::from_utf8_lossy(&response);
         assert!(response.contains("\"domains\""), "{response}");
         assert!(response.contains("\"Runtime\""), "{response}");
+    }).await;
+}
+
+// The coverage below dispatches input into a rendered page and reads the
+// resulting layout (dialog state, touch hit testing, a range thumb and
+// z-ordered hit testing), so it needs the render feature.
+#[cfg(feature = "render")]
+#[tokio::test(flavor = "current_thread")]
+async fn issue_batch_40_cdp_render_interactions() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (mut ws, _, session) = start_server().await;
 
         let opened = evaluate(&mut ws, 6,
             "document.body.innerHTML='<dialog id=d>hi</dialog>';document.getElementById('d').showModal();JSON.stringify([document.getElementById('d').open,document.getElementById('d').matches(':modal')])",

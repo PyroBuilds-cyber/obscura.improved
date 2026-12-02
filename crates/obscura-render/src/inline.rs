@@ -33,6 +33,12 @@ use swash::zeno::{Angle, Format, Transform, Vector};
 
 use obscura_dom::tree::{DomTree, NodeId};
 
+use crate::bundled_metrics::{
+    bundled_face_metrics, bundled_family_for_css_token, fitted_font_box_metrics,
+    normal_line_height, resolve_font_family, FaceMetrics, FAMILY, MONO_FAMILY, SERIF_FAMILY,
+    SYSTEM_FAMILY,
+};
+
 use crate::{Dimension, Display, LayoutStyle, Rect, TextTransform};
 
 // Bundled faces. Chrome on this class of host renders `sans-serif` and the
@@ -57,11 +63,6 @@ static SYSTEM_B: &[u8] = include_bytes!("../assets/dejavu-sans-bold.ttf");
 static EMOJI_R: &[u8] = include_bytes!("../assets/noto-color-emoji.ttf");
 #[cfg(test)]
 static FALLBACK: &[u8] = SYSTEM_R;
-
-const FAMILY: &str = "Liberation Sans";
-const SERIF_FAMILY: &str = "Liberation Serif";
-const MONO_FAMILY: &str = "Liberation Mono";
-const SYSTEM_FAMILY: &str = "DejaVu Sans";
 
 /// Whether text contains a code point that can request emoji presentation.
 /// Keep the color face out of ordinary render passes: its bitmap table is
@@ -102,21 +103,6 @@ pub(crate) fn text_may_need_emoji_font(text: &str) -> bool {
     })
 }
 
-/// Map a CSS `font-family` list to a bundled face the way Chromium resolves the
-/// generic families on this host. Chromium's Linux `system-ui` resolves to
-/// DejaVu Sans, while `sans-serif`/Arial/Helvetica resolve to Liberation Sans.
-/// The first recognizable family wins, matching CSS fallback order.
-fn resolve_font_family(fam: Option<&str>) -> &'static str {
-    let Some(f) = fam else { return FAMILY };
-    for tok in f.split(',') {
-        if let Some(family) = bundled_family_for_css_token(tok) {
-            return family;
-        }
-        // Unrecognized named webfont: keep scanning for a generic fallback.
-    }
-    FAMILY
-}
-
 #[cfg(feature = "paint")]
 pub(crate) fn bundled_font_bytes(family: Option<&str>, bold: bool) -> &'static [u8] {
     match (resolve_font_family(family), bold) {
@@ -129,55 +115,6 @@ pub(crate) fn bundled_font_bytes(family: Option<&str>, bold: bool) -> &'static [
         (_, true) => SANS_B,
         _ => SANS_R,
     }
-}
-
-fn bundled_family_for_css_token(token: &str) -> Option<&'static str> {
-    let token = token
-        .trim()
-        .trim_matches(|c| c == '"' || c == '\'')
-        .trim()
-        .to_ascii_lowercase();
-    if token.is_empty() {
-        return None;
-    }
-    if token == "system-ui" || token == "ui-sans-serif" {
-        return Some(SYSTEM_FAMILY);
-    }
-    if token == "monospace"
-        || token.contains("mono")
-        || token.contains("courier")
-        || token.contains("consol")
-        || token == "menlo"
-        || token == "monaco"
-        || token == "code"
-    {
-        return Some(MONO_FAMILY);
-    }
-    if token == "serif"
-        || token == "georgia"
-        || token.contains("times")
-        || token == "cambria"
-        || token.contains("garamond")
-        || token.contains("liberation serif")
-        || token == "roman"
-    {
-        return Some(SERIF_FAMILY);
-    }
-    if token == "sans-serif"
-        || token.contains("sans")
-        || token == "arial"
-        || token == "helvetica"
-        || token == "helvetica neue"
-        || token == "-apple-system"
-        || token == "roboto"
-        || token == "segoe ui"
-        || token == "inter"
-        || token == "verdana"
-        || token == "tahoma"
-    {
-        return Some(FAMILY);
-    }
-    None
 }
 
 #[derive(Clone)]
@@ -193,14 +130,6 @@ struct LoadedFace {
     min_weight: u16,
     max_weight: u16,
     italic: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct FaceMetrics {
-    ascent: f32,
-    descent: f32,
-    line_gap: f32,
-    units_per_em: f32,
 }
 
 #[derive(Clone)]
@@ -642,52 +571,6 @@ fn match_font_weight(requested: u16, available: &[u16]) -> u16 {
             })
             .unwrap_or(requested)
     }
-}
-
-/// Resolve `line-height: normal` from the selected face's horizontal header.
-///
-/// Chromium's FreeType-backed Linux path grid-fits the ascent, descent, and
-/// line gap independently before adding them. Multiplying their sum by the
-/// font size (or rounding the final line height) is observably different at
-/// fractional and small sizes: Liberation Sans at 9.333px is 10px in
-/// Chromium, not 11px. Keep these metrics beside the embedded faces so normal
-/// line boxes follow the same device-pixel rhythm without consulting host
-/// fonts.
-fn bundled_face_metrics(family: &str) -> FaceMetrics {
-    let (ascent, descent, line_gap) = match family {
-        SERIF_FAMILY => (1825.0, 443.0, 87.0),
-        MONO_FAMILY => (1705.0, 615.0, 0.0),
-        SYSTEM_FAMILY => (1901.0, 483.0, 0.0),
-        _ => (1854.0, 434.0, 67.0),
-    };
-    FaceMetrics {
-        ascent,
-        descent,
-        line_gap,
-        units_per_em: 2048.0,
-    }
-}
-
-fn normal_line_height(font_size: f32, metrics: FaceMetrics) -> f32 {
-    let scale = font_size / metrics.units_per_em.max(1.0);
-    (metrics.ascent * scale).round()
-        + (metrics.descent * scale).round()
-        + (metrics.line_gap * scale).round()
-}
-
-/// Grid-fitted font ascent plus descent, excluding both the face line gap and
-/// authored CSS `line-height`.
-///
-/// A non-replaced inline has two different vertical boxes. Its line
-/// participation uses [`used_line_height_with_metrics`], while its painted
-/// fragment/client rect uses this raw font box plus block-axis padding and
-/// border. Chromium and Gecko both fit ascent and descent independently.
-fn fitted_font_box_metrics(font_size: f32, metrics: FaceMetrics) -> (f32, f32) {
-    let scale = font_size / metrics.units_per_em.max(1.0);
-    (
-        (metrics.ascent * scale).round(),
-        (metrics.descent * scale).round(),
-    )
 }
 
 /// Baseline displacement for a text run. Positive values raise the run. The

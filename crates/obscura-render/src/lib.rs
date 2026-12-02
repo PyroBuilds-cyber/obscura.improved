@@ -19,6 +19,8 @@ pub use css::{CssMediaType, Stylesheet, StylesheetCache};
 pub mod style;
 pub use style::compute_style;
 
+mod bundled_metrics;
+
 pub mod border;
 pub use border::{
     BorderModel, BorderRadii, BorderStyle, CornerRadius, OutlineModel, RadiusValue,
@@ -146,6 +148,9 @@ pub use inline::configure_font_directories;
 
 #[cfg(not(feature = "paint"))]
 pub mod inline {
+    use crate::bundled_metrics::{
+        bundled_face_metrics, fitted_font_box_metrics, normal_line_height, resolve_font_family,
+    };
     use obscura_dom::tree::{DomTree, NodeId};
     use std::collections::HashMap;
 
@@ -250,12 +255,15 @@ pub mod inline {
         /// Layout-only builds do not load page fonts. Preserve the same
         /// line-vs-fragment contract with deterministic bundled metrics.
         pub(crate) fn inline_font_box_height(&self, style: &crate::LayoutStyle) -> f32 {
-            style.font_size.unwrap_or(16.0)
+            let (ascent, descent) = style_font_box(style);
+            ascent + descent
         }
 
         pub(crate) fn selected_line_height(&self, style: &crate::LayoutStyle) -> f32 {
+            let font_size = style.font_size.unwrap_or(16.0);
+            let metrics = bundled_face_metrics(resolve_font_family(style.font_family.as_deref()));
             match style.line_height.unwrap_or(crate::LineHeight::Normal) {
-                crate::LineHeight::Normal => style.font_size.unwrap_or(16.0) * 1.2,
+                crate::LineHeight::Normal => normal_line_height(font_size, metrics),
                 crate::LineHeight::Ratio(value) => style.font_size.unwrap_or(16.0) * value,
                 crate::LineHeight::Px(value) => value,
                 crate::LineHeight::Relative(crate::Dimension::Percent(value)) => {
@@ -292,13 +300,14 @@ pub mod inline {
         TextEngine::new().selected_line_height(style)
     }
 
-    /// Grid-fitted ascent and descent for `style`'s font. The bundled faces are
-    /// only linked for paint, so the layout-only build uses the same default
-    /// face proportions (1854/443 per 2048 units) instead of reading them from
-    /// the font file.
+    /// Grid-fitted ascent and descent for `style`'s font. The bundled faces
+    /// are only linked for paint, so the layout-only build reads the same
+    /// shared metrics table instead of parsing the font file.
     pub(crate) fn style_font_box(style: &crate::LayoutStyle) -> (f32, f32) {
-        let scale = style.font_size.unwrap_or(16.0) / 2048.0;
-        ((1854.0 * scale).round(), (443.0 * scale).round())
+        fitted_font_box_metrics(
+            style.font_size.unwrap_or(16.0),
+            bundled_face_metrics(resolve_font_family(style.font_family.as_deref())),
+        )
     }
 
     /// Space the parent font's strut reserves below the baseline in a mixed
@@ -307,6 +316,35 @@ pub mod inline {
         let (ascent, descent) = style_font_box(style);
         let line_height = used_line_height(style).max(ascent + descent);
         ((line_height - ascent - descent).max(0.0) / 2.0 + descent).max(0.0)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn style(font_size: f32, family: Option<&str>) -> crate::LayoutStyle {
+            crate::LayoutStyle {
+                font_size: Some(font_size),
+                font_family: family.map(str::to_owned),
+                ..crate::LayoutStyle::default()
+            }
+        }
+
+        #[test]
+        fn layout_only_font_box_matches_the_bundled_faces() {
+            // The reference edges for `vertical-align: text-top` and
+            // `text-bottom` at a size where one font unit is visible.
+            assert_eq!(style_font_box(&style(100.0, None)), (91.0, 21.0));
+            assert_eq!(style_font_box(&style(100.0, Some("serif"))), (89.0, 22.0));
+            assert_eq!(style_font_box(&style(100.0, Some("monospace"))), (83.0, 30.0));
+        }
+
+        #[test]
+        fn layout_only_normal_line_height_matches_the_painted_path() {
+            assert_eq!(TextEngine::new().selected_line_height(&style(16.0, None)), 18.0);
+            assert_eq!(TextEngine::new().inline_font_box_height(&style(16.0, None)), 17.0);
+            assert_eq!(strut_descent(&style(16.0, None)), 3.5);
+        }
     }
 
     pub(crate) fn is_replaced(local: &str) -> bool {
