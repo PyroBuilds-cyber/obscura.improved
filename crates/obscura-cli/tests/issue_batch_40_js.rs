@@ -46,6 +46,7 @@ fn eval_stdout(html: &str, expression: &str) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+#[cfg(feature = "render")]
 fn number_field(json: &str, key: &str) -> f64 {
     let needle = format!("\"{key}\":");
     let start = json.find(&needle).unwrap_or_else(|| panic!("missing {key}: {json}")) + needle.len();
@@ -149,6 +150,9 @@ fn send_beacon_posts_a_multipart_formdata_body() {
     assert!(request.contains("v"), "{request}");
 }
 
+// `document.dir = auto` and the computed `direction` both come from the
+// cascade, which only exists in the render configuration.
+#[cfg(feature = "render")]
 #[test]
 fn document_dir_reflects_auto_and_direction_follows_the_cascade() {
     let html = "<html dir=rtl><body style='margin:0'><div id=a style='direction:ltr'>hello</div><div id=b dir=auto>hello</div><div id=c dir=auto>אב</div></body></html>";
@@ -241,6 +245,7 @@ fn text_decoder_stream_holds_a_split_utf8_sequence() {
     assert_eq!(value, "{\"a\":\"\",\"b\":\"€\"}");
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn rtl_document_renders_inline_content_on_the_right() {
     let html = "<html dir=rtl><body style='margin:0'><div style='width:300px'><span id=s>hello</span></div><div dir=ltr><span id=l>hello</span></div></body></html>";

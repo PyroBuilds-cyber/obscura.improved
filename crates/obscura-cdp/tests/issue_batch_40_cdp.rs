@@ -2,6 +2,10 @@
 //! throwOnSideEffect (#1666), Profiler errors (#1527) and the /json/protocol
 //! domain list (#1664).
 
+// The touch-event coverage in this file dispatches input into a rendered page
+// and asserts the hit-test result, so it needs the render feature.
+#![cfg(feature = "render")]
+
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};

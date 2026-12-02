@@ -18529,6 +18529,9 @@ mod tests {
         );
     }
 
+    // The checkpoint ordering this asserts is a property of the render
+    // configuration; without layout there are no checkpoints to count.
+    #[cfg(feature = "render")]
     #[tokio::test(flavor = "current_thread")]
     async fn intersection_observer_initial_geometry_waits_for_one_render_checkpoint() {
         let mut rt = setup_runtime(
