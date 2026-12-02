@@ -2310,16 +2310,26 @@ impl ScrapePool {
         // creation latency once per worker before the first URL starts; the
         // spawns are independent, so overlapping them shortens the pool's
         // cold-start window without changing the pool size or policy.
+        let worker_path_ref = worker_path.as_path();
+        let proxy_ref = proxy.as_deref();
+        let user_agent_ref = user_agent.as_deref();
+        // Tokio registers a child's piped stdio with the current runtime's
+        // reactor, so the spawn needs that runtime context even on a plain
+        // scoped thread. Without it Unix panics with "there is no reactor
+        // running" and the whole scrape command aborts.
+        let runtime = tokio::runtime::Handle::current();
         let spawned: Vec<Result<ScrapeWorker, String>> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..size)
                 .map(|_| {
-                    scope.spawn(|| {
+                    let runtime = runtime.clone();
+                    scope.spawn(move || {
+                        let _entered = runtime.enter();
                         spawn_scrape_worker(
-                            &worker_path,
-                            proxy.as_deref(),
+                            worker_path_ref,
+                            proxy_ref,
                             stealth,
                             obey_robots,
-                            user_agent.as_deref(),
+                            user_agent_ref,
                         )
                     })
                 })
