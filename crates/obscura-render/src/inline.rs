@@ -3587,6 +3587,27 @@ fn shape_with_floats(font_system: &mut FontSystem, item: &mut InlineItem, width:
     }
 }
 
+/// Number of real (non-memoised) text shapes and their cumulative time.
+/// Diagnostic counters for `OBSCURA_RENDER_TIMING`; they never affect layout.
+pub(crate) static SHAPE_CALLS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static SHAPE_NANOS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+struct ShapeStat {
+    started: std::time::Instant,
+}
+
+impl Drop for ShapeStat {
+    fn drop(&mut self) {
+        SHAPE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        SHAPE_NANOS.fetch_add(
+            self.started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
+
 /// Shape one IFC with first-line indent and ordinary-inline boundary advances.
 ///
 /// The pristine buffer remains one shaping stream across DOM owners. For a
@@ -3605,6 +3626,9 @@ fn shape_with_text_indent(
     if item.float_bands.is_empty() && item.last_layout == Some(layout_key) {
         return;
     }
+    let _shape_stat = ShapeStat {
+        started: std::time::Instant::now(),
+    };
     item.last_layout = Some(layout_key);
     if let Some(width) = width.filter(|_| !item.float_bands.is_empty()) {
         shape_with_floats(font_system, item, width, wrap);

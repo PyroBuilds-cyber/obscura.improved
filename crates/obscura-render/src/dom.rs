@@ -5550,6 +5550,7 @@ fn layout_dom_once(
     let mut prep_time = std::time::Duration::ZERO;
     let mut build_time = std::time::Duration::ZERO;
     let mut first_layout_time = std::time::Duration::ZERO;
+    let mut taffy_build_time = std::time::Duration::ZERO;
     let mut taffy_time = std::time::Duration::ZERO;
     let mut rects_time = std::time::Duration::ZERO;
     if let Some(root_id) = root {
@@ -7166,6 +7167,7 @@ fn layout_dom_once(
             &styles,
         );
         build_time = phase.elapsed();
+        let taffy_build_started = std::time::Instant::now();
         if let Some(taffy_root) = built {
             // Taffy has no outer display type and only gives an auto-width
             // Block root the initial-containing-block width. CSS blockifies
@@ -7287,6 +7289,9 @@ fn layout_dom_once(
                 // Only after an outer depth is fixed can a root layout expose
                 // the real cell width available to the next nested depth.
                 tables.sort_by(|a, b| a.2.cmp(&b.2));
+                let mut table_snapshot_layouts = 0usize;
+                let mut table_snapshot_time = std::time::Duration::ZERO;
+                let mut table_groups = 0usize;
                 let mut table_index = 0usize;
                 while table_index < tables.len() {
                     let depth = tables[table_index].2;
@@ -7295,6 +7300,7 @@ fn layout_dom_once(
                         group_end += 1;
                     }
                     let group = &tables[table_index..group_end];
+                    table_groups += 1;
                     let mut available_widths: HashMap<taffy::NodeId, f32> = HashMap::new();
                     let needs_layout_snapshot = group.iter().any(|(_, dom, _)| {
                         styles.get(dom).is_some_and(|style| {
@@ -7316,11 +7322,14 @@ fn layout_dom_once(
                         // blocks and nested auto tables. Flat tables in normal
                         // block flow use the reliable cascade-time width below
                         // and pay no additional full-tree layout.
+                        let snapshot_started = std::time::Instant::now();
                         let _ = taffy_tree.compute_layout_with_measure_context(
                             taffy_root,
                             available,
                             &mut measure,
                         );
+                        table_snapshot_layouts += 1;
+                        table_snapshot_time += snapshot_started.elapsed();
                         for &(tnode, dom, _) in group {
                             if styles.get(&dom).is_some_and(|style| {
                                     style.width == crate::Dimension::Auto
@@ -7688,6 +7697,16 @@ fn layout_dom_once(
                     table_index = group_end;
                 }
 
+                if std::env::var_os("OBSCURA_RENDER_TIMING").is_some() {
+                    eprintln!(
+                        "[timing] table_pass tables={} groups={} snapshot_layouts={} snapshot={:?}",
+                        tables.len(),
+                        table_groups,
+                        table_snapshot_layouts,
+                        table_snapshot_time,
+                    );
+                }
+                taffy_build_time = taffy_build_started.elapsed();
                 let taffy_start = std::time::Instant::now();
                 let _ = taffy_tree.compute_layout_with_measure_context(taffy_root, available, &mut measure);
                 first_layout_time = taffy_start.elapsed();
@@ -8175,6 +8194,7 @@ fn layout_dom_once(
     }
 
     let synth_time = synth_started.elapsed();
+    let tail_started = std::time::Instant::now();
 
     let generated_boxes = ifc_items
         .generated
@@ -8191,18 +8211,24 @@ fn layout_dom_once(
 
     if std::env::var_os("OBSCURA_RENDER_TIMING").is_some() {
         eprintln!(
-            "[timing] layout_phases styled={} cascade={:?} setup={:?} inherit={:?} prep={:?} build={:?} first_taffy={:?} taffy_repairs={:?} rects={:?} clip={:?} synth={:?} total={:?}",
+            "[timing] layout_phases styled={} cascade={:?} setup={:?} inherit={:?} prep={:?} build={:?} taffy_build={:?} first_taffy={:?} taffy_repairs={:?} rects={:?} clip={:?} synth={:?} tail={:?} shapes={} shape_time={:?} total={:?}",
             styles.len(),
             cascade_time,
             setup_time,
             inherit_time,
             prep_time,
             build_time,
+            taffy_build_time,
             first_layout_time,
             taffy_time,
             rects_time,
             clip_time,
             synth_time,
+            tail_started.elapsed(),
+            crate::inline::SHAPE_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+            std::time::Duration::from_nanos(
+                crate::inline::SHAPE_NANOS.load(std::sync::atomic::Ordering::Relaxed)
+            ),
             t1.elapsed(),
         );
     }
